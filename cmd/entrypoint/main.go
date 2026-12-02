@@ -67,7 +67,7 @@ var (
 	artifactOutputs            = flag.String("artifact_outputs", "", "JSON-encoded artifact outputs to upload after step execution")
 	artifactBackend            = flag.String("artifact_backend", "oci", "Storage backend for content artifacts (e.g., oci)")
 	artifactInsecure           = flag.Bool("artifact_insecure", false, "Allow plain HTTP and skip TLS verification for artifact registry")
-	artifactDockerConfig       = flag.String("artifact_docker_config", "", "Docker config JSON for artifact registry authentication")
+	artifactDockerConfig       = flag.String("artifact_docker_config", "", "Path to Docker config JSON file for artifact registry authentication")
 	artifactInlineThreshold    = flag.Int("artifact_inline_threshold", 0, "Size in bytes below which artifact content is inlined in status instead of uploading to the backend")
 	artifactTaskRun            = flag.String("artifact_taskrun", "", "Name of the TaskRun to display as OCI artifact manifest annotations")
 	artifactPipelineRun        = flag.String("artifact_pipelinerun", "", "Name of the PipelineRun to display as OCI artifact manifest annotations")
@@ -188,12 +188,7 @@ func main() {
 	}
 	if len(e.ArtifactInputs) > 0 || len(e.ArtifactOutputs) > 0 {
 		if *artifactDockerConfig != "" {
-			cfgDir := filepath.Join(os.TempDir(), "tekton-artifact-docker")
-			if err := os.MkdirAll(cfgDir, 0o700); err == nil {
-				if err := os.WriteFile(filepath.Join(cfgDir, "config.json"), []byte(*artifactDockerConfig), 0o600); err == nil {
-					os.Setenv("DOCKER_CONFIG", cfgDir)
-				}
-			}
+			os.Setenv("DOCKER_CONFIG", filepath.Dir(*artifactDockerConfig))
 		}
 
 		registry := artifactstorage.NewRegistry()

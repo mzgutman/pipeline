@@ -37,6 +37,7 @@ import (
 	tknreconciler "github.com/tektoncd/pipeline/pkg/reconciler"
 	"github.com/tektoncd/pipeline/pkg/spire"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/version"
@@ -91,6 +92,10 @@ const (
 	ContainerNamePlaceScripts          = "place-scripts"
 	ContainerNameWorkingDirInitializer = "working-dir-initializer"
 	ContainerNameArtifactFetch         = "artifact-fetch"
+
+	artifactCredsSecretPrefix = "tekton-artifact-creds-" //nolint:gosec // not a credential, just a name prefix
+	artifactCredsVolumeName   = "tekton-artifact-creds"  //nolint:gosec // not a credential, just a volume name
+	artifactCredsKey          = "config.json"            //nolint:gosec // not a credential, just a key name
 )
 
 // These are effectively const, but Go doesn't have such an annotation.
@@ -242,16 +247,26 @@ func (b *Builder) Build(ctx context.Context, taskRun *v1.TaskRun, taskSpec v1.Ta
 	// not be gated on OCIRepository being configured -- only content-type
 	// uploads actually need a repository, and that's handled per-artifact in
 	// artifactEntrypointArgs.
-	var artifactFetchInitContainer *corev1.Container
+	var (
+		artifactFetchInitContainer *corev1.Container
+		artifactCredsSecretName    string
+		artifactCredsSecretKey     string
+		artifactCredsNeedCreate    *corev1.Secret
+	)
 	if featureFlags.EnableArtifacts && taskSpec.Artifacts != nil {
 		artifactStorageCfg := config.FromContextOrDefaults(ctx).ArtifactStorage
 		backend, ociRepository, insecure := "", "", false
 		inlineThreshold := 0
-		if artifactStorageCfg != nil && artifactStorageCfg.Enabled {
-			backend = artifactStorageCfg.Backend
-			ociRepository = artifactStorageCfg.OCIRepository
-			insecure = artifactStorageCfg.Insecure
+		if artifactStorageCfg != nil {
+			// Inline threshold works independently of storage being enabled —
+			// small artifacts can be inlined via termination message even
+			// without an OCI registry.
 			inlineThreshold = artifactStorageCfg.InlineThreshold
+			if artifactStorageCfg.Enabled {
+				backend = artifactStorageCfg.Backend
+				ociRepository = artifactStorageCfg.OCIRepository
+				insecure = artifactStorageCfg.Insecure
+			}
 		}
 		provenance := ArtifactProvenance{
 			TaskRun:   taskRun.Name,
@@ -262,14 +277,48 @@ func (b *Builder) Build(ctx context.Context, taskRun *v1.TaskRun, taskSpec v1.Ta
 		}
 		artifactArgs := artifactEntrypointArgs(&taskSpec, backend, ociRepository, insecure, inlineThreshold, provenance)
 
-		var dockerCfgJSON []byte
+		// Method 2: dedicated oci.credentialsSecret from tekton-pipelines namespace.
 		if artifactStorageCfg != nil && artifactStorageCfg.Enabled && artifactStorageCfg.OCICredentialsSecret != "" {
-			var err error
-			dockerCfgJSON, err = readArtifactCredentials(ctx, b.KubeClient, artifactStorageCfg.OCICredentialsSecret)
+			dockerCfgJSON, err := readArtifactCredentials(ctx, b.KubeClient, artifactStorageCfg.OCICredentialsSecret)
 			if err != nil {
 				log.Printf("warning: failed to read artifact credentials secret: %v", err)
 			}
+			if len(dockerCfgJSON) > 0 {
+				mirrorName := artifactCredsSecretPrefix + taskRun.Name
+				artifactCredsNeedCreate = &corev1.Secret{
+					ObjectMeta: metav1.ObjectMeta{
+						Name:      mirrorName,
+						Namespace: taskRun.Namespace,
+						OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(
+							taskRun, groupVersionKind,
+						)},
+					},
+					Type: corev1.SecretTypeOpaque,
+					Data: map[string][]byte{
+						artifactCredsKey: dockerCfgJSON,
+					},
+				}
+				artifactCredsSecretName = mirrorName
+				artifactCredsSecretKey = artifactCredsKey
+			}
 		}
+
+		// Method 1 (fallback): discover dockerconfigjson secrets from the
+		// TaskRun's ServiceAccount. No extra config or RBAC needed.
+		if artifactCredsSecretName == "" {
+			saName := taskRun.Spec.ServiceAccountName
+			if saName == "" {
+				saName = config.DefaultServiceAccountValue
+			}
+			if name, err := findDockerConfigSecretFromSA(ctx, b.KubeClient, saName, taskRun.Namespace); err != nil {
+				log.Printf("warning: looking up SA docker credentials: %v", err)
+			} else if name != "" {
+				artifactCredsSecretName = name
+				artifactCredsSecretKey = corev1.DockerConfigJsonKey
+			}
+		}
+
+		hasDockerConfig := artifactCredsSecretName != ""
 
 		// If the pipeline reconciler resolved artifact input URIs, use an init
 		// container to fetch them once before any Step runs (TEP-0192).
@@ -277,13 +326,13 @@ func (b *Builder) Build(ctx context.Context, taskRun *v1.TaskRun, taskSpec v1.Ta
 		// Strip -artifact_inputs from the step args since the init container
 		// handles all input fetching.
 		if inputsJSON, ok := taskRun.Annotations["tekton.dev/artifact-inputs"]; ok && inputsJSON != "" {
-			artifactFetchInitContainer = artifactFetchInit(b.Images.EntrypointImage, inputsJSON, backend, insecure, string(dockerCfgJSON), securityContextConfig, windows)
+			artifactFetchInitContainer = artifactFetchInit(b.Images.EntrypointImage, inputsJSON, backend, insecure, hasDockerConfig, securityContextConfig, windows)
 			artifactArgs = stripArtifactInputArgs(artifactArgs)
 		}
 
 		commonExtraEntrypointArgs = append(commonExtraEntrypointArgs, artifactArgs...)
-		if len(dockerCfgJSON) > 0 {
-			commonExtraEntrypointArgs = append(commonExtraEntrypointArgs, "-artifact_docker_config", string(dockerCfgJSON))
+		if hasDockerConfig {
+			commonExtraEntrypointArgs = append(commonExtraEntrypointArgs, "-artifact_docker_config", pipeline.ArtifactDockerConfigFile)
 		}
 	}
 
@@ -321,6 +370,28 @@ func (b *Builder) Build(ctx context.Context, taskRun *v1.TaskRun, taskSpec v1.Ta
 	// Initialize any workingDirs under /workspace.
 	if workingDirInit := workingDirInit(b.Images.WorkingDirInitImage, stepContainers, securityContextConfig, windows); workingDirInit != nil {
 		initContainers = append(initContainers, *workingDirInit)
+	}
+
+	// Mount artifact registry credentials as a Secret volume so they never
+	// appear in CLI arguments, env vars, or kubectl describe output.
+	if artifactCredsNeedCreate != nil {
+		if _, err := b.KubeClient.CoreV1().Secrets(taskRun.Namespace).Create(ctx, artifactCredsNeedCreate, metav1.CreateOptions{}); err != nil && !apierrors.IsAlreadyExists(err) {
+			return nil, fmt.Errorf("creating artifact credentials secret: %w", err)
+		}
+	}
+	if artifactCredsSecretName != "" {
+		volumes = append(volumes, corev1.Volume{
+			Name: artifactCredsVolumeName,
+			VolumeSource: corev1.VolumeSource{
+				Secret: &corev1.SecretVolumeSource{
+					SecretName: artifactCredsSecretName,
+					Items: []corev1.KeyToPath{{
+						Key:  artifactCredsSecretKey,
+						Path: "config.json",
+					}},
+				},
+			},
+		})
 	}
 
 	// Inject the artifact-fetch init container to download all content input
@@ -391,6 +462,18 @@ func (b *Builder) Build(ctx context.Context, taskRun *v1.TaskRun, taskSpec v1.Ta
 			// Add it at the end so it overrides
 			env := append(s.Env, corev1.EnvVar{Name: TektonHermeticEnvVar, Value: "1"}) //nolint:gocritic
 			stepContainers[i].Env = env
+		}
+	}
+
+	// Mount artifact credentials Secret volume on all step containers.
+	if artifactCredsSecretName != "" {
+		credsMount := corev1.VolumeMount{
+			Name:      artifactCredsVolumeName,
+			MountPath: filepath.Dir(pipeline.ArtifactDockerConfigFile),
+			ReadOnly:  true,
+		}
+		for i := range stepContainers {
+			stepContainers[i].VolumeMounts = append(stepContainers[i].VolumeMounts, credsMount)
 		}
 	}
 
@@ -719,7 +802,7 @@ func entrypointInitContainer(image string, steps []v1.Step, securityContext Secu
 // artifactFetchInit builds an init container that downloads all content input
 // artifacts into /tekton/artifacts before any Step runs. It uses the same
 // entrypoint image with the "artifact-fetch" subcommand.
-func artifactFetchInit(image, inputsJSON, backend string, insecure bool, dockerConfig string, securityContext SecurityContextConfig, windows bool) *corev1.Container {
+func artifactFetchInit(image, inputsJSON, backend string, insecure, hasDockerConfig bool, securityContext SecurityContextConfig, windows bool) *corev1.Container {
 	command := []string{entrypointBinary, "artifact-fetch", inputsJSON}
 	if insecure {
 		command = append(command, "--insecure")
@@ -727,22 +810,31 @@ func artifactFetchInit(image, inputsJSON, backend string, insecure bool, dockerC
 	if backend != "" {
 		command = append(command, "--backend="+backend)
 	}
-	if dockerConfig != "" {
-		command = append(command, "--docker-config="+dockerConfig)
+	if hasDockerConfig {
+		command = append(command, "--docker-config="+pipeline.ArtifactDockerConfigFile)
+	}
+
+	mounts := []corev1.VolumeMount{
+		binROMount,
+		{
+			Name:      "tekton-internal-artifacts",
+			MountPath: pipeline.ArtifactsDir,
+		},
+	}
+	if hasDockerConfig {
+		mounts = append(mounts, corev1.VolumeMount{
+			Name:      artifactCredsVolumeName,
+			MountPath: filepath.Dir(pipeline.ArtifactDockerConfigFile),
+			ReadOnly:  true,
+		})
 	}
 
 	c := &corev1.Container{
-		Name:       ContainerNameArtifactFetch,
-		Image:      image,
-		WorkingDir: "/",
-		Command:    command,
-		VolumeMounts: []corev1.VolumeMount{
-			binROMount,
-			{
-				Name:      "tekton-internal-artifacts",
-				MountPath: pipeline.ArtifactsDir,
-			},
-		},
+		Name:         ContainerNameArtifactFetch,
+		Image:        image,
+		WorkingDir:   "/",
+		Command:      command,
+		VolumeMounts: mounts,
 	}
 	if securityContext.SetSecurityContext {
 		c.SecurityContext = securityContext.GetSecurityContext(windows)
@@ -896,4 +988,46 @@ func readArtifactCredentials(ctx context.Context, kubeclient kubernetes.Interfac
 		return data, nil
 	}
 	return nil, fmt.Errorf("secret %s/%s has no docker config data", system.Namespace(), secretName)
+}
+
+// findDockerConfigSecretFromSA looks up the TaskRun's ServiceAccount and
+// returns the name of the first kubernetes.io/dockerconfigjson secret
+// attached to it. This implements TEP-0193 method 1: SA-based auth
+// requires no extra config — if the SA already has registry credentials,
+// artifact operations reuse them automatically.
+func findDockerConfigSecretFromSA(ctx context.Context, kubeclient kubernetes.Interface, saName, namespace string) (string, error) {
+	sa, err := kubeclient.CoreV1().ServiceAccounts(namespace).Get(ctx, saName, metav1.GetOptions{})
+	if err != nil {
+		return "", fmt.Errorf("getting ServiceAccount %s/%s: %w", namespace, saName, err)
+	}
+
+	// Check both sa.Secrets and sa.ImagePullSecrets.
+	candidates := make([]string, 0, len(sa.Secrets)+len(sa.ImagePullSecrets))
+	for _, ref := range sa.Secrets {
+		if ref.Name != "" {
+			candidates = append(candidates, ref.Name)
+		}
+	}
+	for _, ref := range sa.ImagePullSecrets {
+		if ref.Name != "" {
+			candidates = append(candidates, ref.Name)
+		}
+	}
+
+	seen := make(map[string]bool)
+	for _, name := range candidates {
+		if seen[name] {
+			continue
+		}
+		seen[name] = true
+
+		secret, err := kubeclient.CoreV1().Secrets(namespace).Get(ctx, name, metav1.GetOptions{})
+		if err != nil {
+			continue
+		}
+		if secret.Type == corev1.SecretTypeDockerConfigJson {
+			return secret.Name, nil
+		}
+	}
+	return "", nil
 }

@@ -4278,14 +4278,142 @@ func TestPodBuild_ArtifactDockerConfig(t *testing.T) {
 		for i, arg := range c.Args {
 			if arg == "-artifact_docker_config" && i+1 < len(c.Args) {
 				foundDockerConfig = true
-				if c.Args[i+1] != string(dockerCfg) {
-					t.Errorf("artifact_docker_config value = %q, want %q", c.Args[i+1], string(dockerCfg))
+				if c.Args[i+1] != pipeline.ArtifactDockerConfigFile {
+					t.Errorf("artifact_docker_config value = %q, want file path %q", c.Args[i+1], pipeline.ArtifactDockerConfigFile)
 				}
 			}
+		}
+		// Verify creds volume is mounted on step containers.
+		foundMount := false
+		for _, vm := range c.VolumeMounts {
+			if vm.Name == artifactCredsVolumeName {
+				foundMount = true
+				if !vm.ReadOnly {
+					t.Error("artifact creds volume mount should be read-only")
+				}
+			}
+		}
+		if !foundMount {
+			t.Errorf("expected %s volume mount on container %s", artifactCredsVolumeName, c.Name)
 		}
 	}
 	if !foundDockerConfig {
 		t.Error("expected -artifact_docker_config in step args but not found")
+	}
+
+	// Verify credentials Secret was created in TaskRun's namespace.
+	secretName := artifactCredsSecretPrefix + tr.Name
+	secret, err := kubeclient.CoreV1().Secrets(tr.Namespace).Get(t.Context(), secretName, metav1.GetOptions{})
+	if err != nil {
+		t.Fatalf("expected Secret %s to be created: %v", secretName, err)
+	}
+	if string(secret.Data[artifactCredsKey]) != string(dockerCfg) {
+		t.Errorf("secret data = %q, want %q", string(secret.Data[artifactCredsKey]), string(dockerCfg))
+	}
+	if len(secret.OwnerReferences) == 0 {
+		t.Error("expected OwnerReference on credentials Secret")
+	}
+
+	// Verify Secret volume exists on the pod.
+	foundVolume := false
+	for _, v := range got.Spec.Volumes {
+		if v.Name == artifactCredsVolumeName {
+			foundVolume = true
+			if v.Secret == nil || v.Secret.SecretName != secretName {
+				t.Errorf("expected Secret volume referencing %s", secretName)
+			}
+		}
+	}
+	if !foundVolume {
+		t.Errorf("expected %s volume on pod", artifactCredsVolumeName)
+	}
+}
+
+func TestPodBuild_ArtifactCredsSecretAlreadyExists(t *testing.T) {
+	dockerCfg := []byte(`{"auths":{"quay.io":{"auth":"dXNlcjpwYXNz"}}}`)
+	secretName := artifactCredsSecretPrefix + "test-taskrun"
+	kubeclient := fakek8s.NewSimpleClientset(
+		&corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Name: "default", Namespace: "default"}},
+		&corev1.Secret{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      "oci-creds",
+				Namespace: system.Namespace(),
+			},
+			Type: corev1.SecretTypeDockerConfigJson,
+			Data: map[string][]byte{
+				corev1.DockerConfigJsonKey: dockerCfg,
+			},
+		},
+		&corev1.Secret{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      secretName,
+				Namespace: "default",
+			},
+			Type: corev1.SecretTypeOpaque,
+			Data: map[string][]byte{
+				artifactCredsKey: dockerCfg,
+			},
+		},
+	)
+
+	store := config.NewStore(logtesting.TestLogger(t))
+	store.OnConfigChanged(&corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{Name: config.GetFeatureFlagsConfigName(), Namespace: system.Namespace()},
+		Data: map[string]string{
+			"enable-artifacts": "true",
+		},
+	})
+	store.OnConfigChanged(&corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{Name: config.GetDefaultsConfigName(), Namespace: system.Namespace()},
+	})
+	store.OnConfigChanged(&corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{Name: config.GetArtifactStorageConfigName(), Namespace: system.Namespace()},
+		Data: map[string]string{
+			"enabled":               "true",
+			"oci-repository":        "quay.io/test/artifacts",
+			"oci.credentialsSecret": "oci-creds",
+		},
+	})
+
+	names.TestingSeed()
+	tr := &v1.TaskRun{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:        "test-taskrun",
+			Namespace:   "default",
+			Annotations: map[string]string{ReleaseAnnotation: fakeVersion},
+		},
+	}
+	ts := v1.TaskSpec{
+		Steps: []v1.Step{{
+			Name:    "write",
+			Image:   "bash",
+			Command: []string{"echo", "hello"},
+		}},
+		Artifacts: &v1.ArtifactDeclarations{
+			Outputs: []v1.ArtifactDeclaration{
+				{Name: "data", Type: v1.ArtifactTypeContent},
+			},
+		},
+	}
+
+	builder := Builder{
+		Images:          images,
+		KubeClient:      kubeclient,
+		EntrypointCache: fakeCache{},
+	}
+	got, err := builder.Build(store.ToContext(t.Context()), tr, ts)
+	if err != nil {
+		t.Fatalf("builder.Build should succeed when Secret already exists: %v", err)
+	}
+
+	foundVolume := false
+	for _, v := range got.Spec.Volumes {
+		if v.Name == artifactCredsVolumeName {
+			foundVolume = true
+		}
+	}
+	if !foundVolume {
+		t.Errorf("expected %s volume on pod even when Secret already exists", artifactCredsVolumeName)
 	}
 }
 
@@ -4352,5 +4480,78 @@ func TestPodBuild_ArtifactNoCredentialsSecret(t *testing.T) {
 				t.Error("unexpected -artifact_docker_config in step args when no credentials secret configured")
 			}
 		}
+	}
+}
+
+func TestPodBuild_ArtifactInlineThresholdWithStorageDisabled(t *testing.T) {
+	kubeclient := fakek8s.NewSimpleClientset(
+		&corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Name: "default", Namespace: "default"}},
+	)
+
+	store := config.NewStore(logtesting.TestLogger(t))
+	store.OnConfigChanged(&corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{Name: config.GetFeatureFlagsConfigName(), Namespace: system.Namespace()},
+		Data: map[string]string{
+			"enable-artifacts": "true",
+		},
+	})
+	store.OnConfigChanged(&corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{Name: config.GetDefaultsConfigName(), Namespace: system.Namespace()},
+	})
+	store.OnConfigChanged(&corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{Name: config.GetArtifactStorageConfigName(), Namespace: system.Namespace()},
+		Data: map[string]string{
+			"enabled":          "false",
+			"inline-threshold": "256",
+		},
+	})
+
+	names.TestingSeed()
+	tr := &v1.TaskRun{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:        "test-taskrun",
+			Namespace:   "default",
+			Annotations: map[string]string{ReleaseAnnotation: fakeVersion},
+		},
+	}
+	ts := v1.TaskSpec{
+		Steps: []v1.Step{{
+			Name:    "write",
+			Image:   "bash",
+			Command: []string{"echo", "hello"},
+		}},
+		Artifacts: &v1.ArtifactDeclarations{
+			Outputs: []v1.ArtifactDeclaration{
+				{Name: "data", Type: v1.ArtifactTypeContent},
+			},
+		},
+	}
+
+	builder := Builder{
+		Images:          images,
+		KubeClient:      kubeclient,
+		EntrypointCache: fakeCache{},
+	}
+	got, err := builder.Build(store.ToContext(t.Context()), tr, ts)
+	if err != nil {
+		t.Fatalf("builder.Build: %v", err)
+	}
+
+	foundThreshold := false
+	for _, c := range got.Spec.Containers {
+		if !strings.HasPrefix(c.Name, "step-") {
+			continue
+		}
+		for i, arg := range c.Args {
+			if arg == "-artifact_inline_threshold" && i+1 < len(c.Args) {
+				foundThreshold = true
+				if c.Args[i+1] != "256" {
+					t.Errorf("inline threshold = %q, want 256", c.Args[i+1])
+				}
+			}
+		}
+	}
+	if !foundThreshold {
+		t.Error("expected -artifact_inline_threshold in step args when storage disabled but inline-threshold set")
 	}
 }
