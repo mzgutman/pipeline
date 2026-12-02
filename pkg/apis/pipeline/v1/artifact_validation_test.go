@@ -631,7 +631,7 @@ func TestValidateArtifactStorageAnnotations(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			errs := ValidateArtifactStorageAnnotations(tt.annotations)
+			errs := ValidateArtifactStorageAnnotations(artifactsEnabledCtx(), tt.annotations)
 			if tt.wantErr {
 				if errs == nil {
 					t.Fatal("expected error but got nil")
@@ -871,7 +871,10 @@ func TestResolveArtifactStorageForValidation(t *testing.T) {
 				}
 			}
 
-			resultCtx := resolveArtifactStorageForValidation(ctx, tt.namespace, tt.annotations)
+			resultCtx, resolveErr := resolveArtifactStorageForValidation(ctx, tt.namespace, tt.annotations)
+			if resolveErr != nil {
+				t.Fatalf("unexpected error: %v", resolveErr)
+			}
 			resolved := config.FromContextOrDefaults(resultCtx).ArtifactStorage
 
 			if tt.storage == nil {
