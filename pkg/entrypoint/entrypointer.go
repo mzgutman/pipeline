@@ -1004,18 +1004,18 @@ func writeToTempFile(v string) (*os.File, error) {
 	return tmp, nil
 }
 
-// countFiles returns the number of regular files in dir (non-recursive).
+// countFiles returns the number of regular files in dir, including files
+// in subdirectories. Steps may write artifact content into subdirectories
+// of the output path, so the pre/post-step upload guard must count the
+// whole tree.
 func countFiles(dir string) int {
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		return 0
-	}
 	n := 0
-	for _, e := range entries {
-		if !e.IsDir() {
+	_ = filepath.WalkDir(dir, func(_ string, d os.DirEntry, err error) error {
+		if err == nil && d != nil && !d.IsDir() {
 			n++
 		}
-	}
+		return nil
+	})
 	return n
 }
 
