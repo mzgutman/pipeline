@@ -61,8 +61,10 @@ func (pr *PipelineRun) Validate(ctx context.Context) *apis.FieldError {
 		}
 	}
 
-	ctx = resolveArtifactStorageForValidation(ctx, pr.Namespace, pr.Annotations)
-	errs = errs.Also(ValidateArtifactStorageAnnotations(pr.Annotations))
+	var resolveErr *apis.FieldError
+	ctx, resolveErr = resolveArtifactStorageForValidation(ctx, pr.Namespace, pr.Annotations)
+	errs = errs.Also(resolveErr)
+	errs = errs.Also(ValidateArtifactStorageAnnotations(ctx, pr.Annotations))
 
 	return errs.Also(pr.Spec.Validate(apis.WithinSpec(ctx)).ViaField("spec"))
 }

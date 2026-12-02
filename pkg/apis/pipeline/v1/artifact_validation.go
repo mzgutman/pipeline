@@ -63,14 +63,14 @@ func validateArtifactName(name, fieldPath string) *apis.FieldError {
 // is available (webhook admission), it reads the namespace ConfigMap. The
 // annotations from the object (Pipeline/PipelineRun/TaskRun) are merged
 // as the highest-priority overrides.
-func resolveArtifactStorageForValidation(ctx context.Context, namespace string, annotations map[string]string) context.Context {
+func resolveArtifactStorageForValidation(ctx context.Context, namespace string, annotations map[string]string) (context.Context, *apis.FieldError) {
 	cfg := config.FromContextOrDefaults(ctx)
 	if cfg == nil || cfg.ArtifactStorage == nil {
-		return ctx
+		return ctx, nil
 	}
 
 	if cfg.FeatureFlags == nil || !cfg.FeatureFlags.EnableArtifacts {
-		return ctx
+		return ctx, nil
 	}
 
 	var nsOverrides map[string]string
@@ -83,12 +83,12 @@ func resolveArtifactStorageForValidation(ctx context.Context, namespace string, 
 
 	resolved, err := config.ResolveArtifactStorage(cfg.ArtifactStorage, nsOverrides, annotations)
 	if err != nil {
-		return ctx
+		return ctx, apis.ErrGeneric(err.Error(), "")
 	}
 
 	cfgCopy := *cfg
 	cfgCopy.ArtifactStorage = resolved
-	return config.ToContext(ctx, &cfgCopy)
+	return config.ToContext(ctx, &cfgCopy), nil
 }
 
 // validateArtifactStorageConfig checks the artifact storage configuration from
@@ -109,12 +109,16 @@ func validateArtifactStorageConfig(ctx context.Context) *apis.FieldError {
 // ValidateArtifactStorageAnnotations validates the tekton.dev/artifact-storage-*
 // annotations on any object (PipelineRun, Pipeline, TaskRun). Invalid values
 // are rejected at admission time rather than causing runtime errors.
-func ValidateArtifactStorageAnnotations(annotations map[string]string) *apis.FieldError {
+func ValidateArtifactStorageAnnotations(ctx context.Context, annotations map[string]string) *apis.FieldError {
 	if len(annotations) == 0 {
 		return nil
 	}
-
 	var errs *apis.FieldError
+
+	cfg := config.FromContextOrDefaults(ctx)
+	if cfg == nil || cfg.FeatureFlags == nil || !cfg.FeatureFlags.EnableArtifacts {
+		return nil
+	}
 
 	if v, ok := annotations[config.ArtifactStorageOCIRepositoryAnnotation]; ok && v == "" {
 		errs = errs.Also(apis.ErrInvalidValue(
