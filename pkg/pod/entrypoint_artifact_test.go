@@ -21,6 +21,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/tektoncd/pipeline/pkg/apis/pipeline"
 	v1 "github.com/tektoncd/pipeline/pkg/apis/pipeline/v1"
 )
 
@@ -154,7 +155,7 @@ func TestArtifactFetchInit(t *testing.T) {
 	inputsJSON := `[{"name":"data","uri":"registry:5000/artifacts/data@sha256:abc","path":"/tekton/artifacts/inputs/data"}]`
 
 	t.Run("basic init container", func(t *testing.T) {
-		c := artifactFetchInit(image, inputsJSON, "oci", false, "", SecurityContextConfig{}, false)
+		c := artifactFetchInit(image, inputsJSON, "oci", false, false, SecurityContextConfig{}, false)
 		if c.Name != ContainerNameArtifactFetch {
 			t.Errorf("expected name %q, got %q", ContainerNameArtifactFetch, c.Name)
 		}
@@ -179,7 +180,7 @@ func TestArtifactFetchInit(t *testing.T) {
 	})
 
 	t.Run("with insecure flag", func(t *testing.T) {
-		c := artifactFetchInit(image, inputsJSON, "oci", true, "", SecurityContextConfig{}, false)
+		c := artifactFetchInit(image, inputsJSON, "oci", true, false, SecurityContextConfig{}, false)
 		found := false
 		for _, arg := range c.Command {
 			if arg == "--insecure" {
@@ -192,31 +193,43 @@ func TestArtifactFetchInit(t *testing.T) {
 	})
 
 	t.Run("with docker config", func(t *testing.T) {
-		dockerCfg := `{"auths":{"registry:5000":{}}}`
-		c := artifactFetchInit(image, inputsJSON, "oci", false, dockerCfg, SecurityContextConfig{}, false)
+		c := artifactFetchInit(image, inputsJSON, "oci", false, true, SecurityContextConfig{}, false)
 		found := false
 		for _, arg := range c.Command {
 			if strings.HasPrefix(arg, "--docker-config=") {
 				found = true
-				if !strings.Contains(arg, "registry:5000") {
-					t.Errorf("expected docker config in arg, got %q", arg)
+				want := "--docker-config=" + pipeline.ArtifactDockerConfigFile
+				if arg != want {
+					t.Errorf("expected %q, got %q", want, arg)
 				}
 			}
 		}
 		if !found {
 			t.Error("expected --docker-config flag")
 		}
+		foundCredsMount := false
+		for _, vm := range c.VolumeMounts {
+			if vm.Name == artifactCredsVolumeName {
+				foundCredsMount = true
+				if !vm.ReadOnly {
+					t.Error("creds volume mount should be read-only")
+				}
+			}
+		}
+		if !foundCredsMount {
+			t.Errorf("expected %s volume mount on artifact-fetch init container", artifactCredsVolumeName)
+		}
 	})
 
 	t.Run("with security context", func(t *testing.T) {
-		c := artifactFetchInit(image, inputsJSON, "oci", false, "", SecurityContextConfig{SetSecurityContext: true}, false)
+		c := artifactFetchInit(image, inputsJSON, "oci", false, false, SecurityContextConfig{SetSecurityContext: true}, false)
 		if c.SecurityContext == nil {
 			t.Error("expected security context to be set")
 		}
 	})
 
 	t.Run("volume mounts include artifacts dir", func(t *testing.T) {
-		c := artifactFetchInit(image, inputsJSON, "oci", false, "", SecurityContextConfig{}, false)
+		c := artifactFetchInit(image, inputsJSON, "oci", false, false, SecurityContextConfig{}, false)
 		foundBin := false
 		foundArtifacts := false
 		for _, vm := range c.VolumeMounts {

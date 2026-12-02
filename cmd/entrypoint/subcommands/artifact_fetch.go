@@ -83,12 +83,7 @@ func artifactFetch(args []string) error {
 	}
 
 	if dockerConfig != "" {
-		cfgDir := filepath.Join(os.TempDir(), "tekton-artifact-docker")
-		if err := os.MkdirAll(cfgDir, 0o700); err == nil {
-			if err := os.WriteFile(filepath.Join(cfgDir, "config.json"), []byte(dockerConfig), 0o600); err == nil {
-				os.Setenv("DOCKER_CONFIG", cfgDir)
-			}
-		}
+		os.Setenv("DOCKER_CONFIG", filepath.Dir(dockerConfig))
 	}
 
 	registry := artifactstorage.NewRegistry()

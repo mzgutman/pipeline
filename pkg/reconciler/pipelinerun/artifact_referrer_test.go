@@ -32,6 +32,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	fakek8s "k8s.io/client-go/kubernetes/fake"
+	"knative.dev/pkg/system"
 	_ "knative.dev/pkg/system/testing"
 )
 
@@ -220,7 +221,7 @@ func TestResolveArtifactAuth_CredentialsSecret(t *testing.T) {
 	secret := &corev1.Secret{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      "oci-creds",
-			Namespace: "knative-testing",
+			Namespace: system.Namespace(),
 		},
 		Type: corev1.SecretTypeDockerConfigJson,
 		Data: map[string][]byte{
