@@ -1349,6 +1349,97 @@ func TestValidatePipelineArtifacts_CrossValidation(t *testing.T) {
 	}
 }
 
+func TestValidateTaskArtifactBindingStorage(t *testing.T) {
+	tests := []struct {
+		name    string
+		ctxFn   func() context.Context
+		tasks   []PipelineTask
+		wantErr bool
+	}{
+		{
+			name:  "error: content binding rejected when storage disabled and no spec.artifacts",
+			ctxFn: artifactsEnabledCtx,
+			tasks: []PipelineTask{
+				{
+					Name: "produce",
+					TaskSpec: &EmbeddedTask{TaskSpec: TaskSpec{
+						Artifacts: &ArtifactDeclarations{
+							Outputs: []ArtifactDeclaration{{Name: "data", Type: ArtifactTypeContent}},
+						},
+					}},
+				},
+				{
+					Name:     "consume",
+					TaskSpec: &EmbeddedTask{TaskSpec: TaskSpec{}},
+					Artifacts: &PipelineTaskArtifacts{
+						Inputs: []PipelineTaskArtifactBinding{
+							{Name: "data", From: "tasks.produce.outputs.data"},
+						},
+					},
+				},
+			},
+			wantErr: true,
+		},
+		{
+			name:  "valid: reference binding accepted when storage disabled",
+			ctxFn: artifactsEnabledCtx,
+			tasks: []PipelineTask{
+				{
+					Name: "produce",
+					TaskSpec: &EmbeddedTask{TaskSpec: TaskSpec{
+						Artifacts: &ArtifactDeclarations{
+							Outputs: []ArtifactDeclaration{{Name: "image", Type: ArtifactTypeReference}},
+						},
+					}},
+				},
+				{
+					Name:     "consume",
+					TaskSpec: &EmbeddedTask{TaskSpec: TaskSpec{}},
+					Artifacts: &PipelineTaskArtifacts{
+						Inputs: []PipelineTaskArtifactBinding{
+							{Name: "image", From: "tasks.produce.outputs.image"},
+						},
+					},
+				},
+			},
+			wantErr: false,
+		},
+		{
+			name:  "valid: content binding accepted when storage enabled",
+			ctxFn: artifactsWithStorageCtx,
+			tasks: []PipelineTask{
+				{
+					Name: "produce",
+					TaskSpec: &EmbeddedTask{TaskSpec: TaskSpec{
+						Artifacts: &ArtifactDeclarations{
+							Outputs: []ArtifactDeclaration{{Name: "data", Type: ArtifactTypeContent}},
+						},
+					}},
+				},
+				{
+					Name:     "consume",
+					TaskSpec: &EmbeddedTask{TaskSpec: TaskSpec{}},
+					Artifacts: &PipelineTaskArtifacts{
+						Inputs: []PipelineTaskArtifactBinding{
+							{Name: "data", From: "tasks.produce.outputs.data"},
+						},
+					},
+				},
+			},
+			wantErr: false,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx := tt.ctxFn()
+			errs := validateTaskArtifactBindingStorage(ctx, tt.tasks, nil)
+			if (errs != nil) != tt.wantErr {
+				t.Errorf("validateTaskArtifactBindingStorage() errors = %v, wantErr %v", errs, tt.wantErr)
+			}
+		})
+	}
+}
+
 func TestValidatePipelineRunArtifacts(t *testing.T) {
 	tests := []struct {
 		name    string

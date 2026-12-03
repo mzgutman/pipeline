@@ -2523,13 +2523,13 @@ func TestEntrypointer_ContentOutputOverwriteDetected(t *testing.T) {
 	}}
 
 	err = Entrypointer{
-		Command:                []string{"echo", "done"},
-		Waiter:                 &fakeWaiter{},
-		Runner:                 runner,
-		PostWriter:             &fakePostWriter{},
-		TerminationPath:        terminationPath,
-		StepMetadataDir:        stepDir,
-		Timeout:                &timeout,
+		Command:         []string{"echo", "done"},
+		Waiter:          &fakeWaiter{},
+		Runner:          runner,
+		PostWriter:      &fakePostWriter{},
+		TerminationPath: terminationPath,
+		StepMetadataDir: stepDir,
+		Timeout:         &timeout,
 		ArtifactOutputs: []ArtifactOutput{
 			{
 				Name: "data",
