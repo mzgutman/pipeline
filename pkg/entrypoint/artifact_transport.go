@@ -115,8 +115,11 @@ func UploadArtifact(ctx context.Context, output ArtifactOutput, provider artifac
 		// Pod budget exhausted — fall through to backend upload.
 	}
 
-	// No provider configured — cannot fall back to backend upload.
-	if provider == nil {
+	// No usable upload target: either no provider or the output has no
+	// repository configured (storage disabled — TEP-0192 digest-only
+	// fallback). The inline path above already ran, so if we are here
+	// inlining either was not configured or did not succeed.
+	if provider == nil || output.Repository == "" {
 		if inlineThreshold > 0 {
 			if budget != nil && int(dataSize) <= inlineThreshold {
 				return nil, &InlineBudgetExceededError{

@@ -247,6 +247,42 @@ func TestUploadArtifact_ContentType_NoProvider_DigestOnly(t *testing.T) {
 	}
 }
 
+func TestUploadArtifact_ProviderExists_EmptyRepository_DigestOnly(t *testing.T) {
+	reg := registry.New()
+	srv := httptest.NewServer(reg)
+	defer srv.Close()
+	provider := testOCIProvider(srv)
+
+	srcDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(srcDir, "data.json"), []byte(`{"ok":true}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	output := ArtifactOutput{
+		Name:       "results",
+		Type:       "content",
+		Path:       srcDir,
+		Repository: "", // storage disabled — no repository configured
+	}
+
+	av, err := UploadArtifact(context.Background(), output, provider, 0, nil, ArtifactMetadata{})
+	if err != nil {
+		t.Fatalf("UploadArtifact() error = %v, expected digest-only success per TEP-0192", err)
+	}
+	if av.Uri != "" {
+		t.Errorf("expected no Uri when repository is empty, got %q", av.Uri)
+	}
+	if av.Ref != nil {
+		t.Error("expected no Ref when repository is empty")
+	}
+	if av.Digest["sha256"] == "" {
+		t.Error("expected a sha256 digest even when repository is empty")
+	}
+	if av.Size == 0 {
+		t.Error("expected non-zero Size")
+	}
+}
+
 func TestUploadArtifact_InlineSmallContent(t *testing.T) {
 	srcDir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(srcDir, "small.txt"), []byte("hello"), 0o644); err != nil {
