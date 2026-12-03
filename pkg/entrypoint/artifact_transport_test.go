@@ -470,6 +470,47 @@ func TestDownloadArtifact_OCI_RoundTrip(t *testing.T) {
 	}
 }
 
+func TestDownloadArtifact_OCI_WrongDigest(t *testing.T) {
+	reg := registry.New()
+	srv := httptest.NewServer(reg)
+	defer srv.Close()
+	registryHost := strings.TrimPrefix(srv.URL, "http://")
+	provider := testOCIProvider(srv)
+
+	srcDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(srcDir, "data.json"), []byte(`{"ok":true}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	output := ArtifactOutput{
+		Name:       "tampered",
+		Type:       "content",
+		Path:       srcDir,
+		Repository: registryHost + "/artifacts/tampered",
+	}
+
+	ctx := context.Background()
+	av, err := UploadArtifact(ctx, output, provider, 0, nil, ArtifactMetadata{})
+	if err != nil {
+		t.Fatalf("UploadArtifact() error = %v", err)
+	}
+
+	dstDir := t.TempDir()
+	input := ArtifactInput{
+		Name:   "tampered",
+		URI:    av.Uri,
+		Path:   dstDir,
+		Digest: map[string]string{"sha256": strings.Repeat("f", 64)},
+	}
+	err = DownloadArtifact(ctx, input, provider)
+	if err == nil {
+		t.Fatal("expected error for wrong digest on registry fetch path")
+	}
+	if !strings.Contains(err.Error(), "digest") {
+		t.Errorf("expected digest-related error, got: %v", err)
+	}
+}
+
 func TestDownloadArtifact_Inline_DigestVerification(t *testing.T) {
 	srcDir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(srcDir, "hello.txt"), []byte("hello world"), 0o644); err != nil {

@@ -353,7 +353,10 @@ func (e Entrypointer) Go() error {
 				for _, ao := range e.ArtifactOutputs {
 					if ao.Type != v1.ArtifactTypeReference {
 						if countFiles(ao.Path) <= preStepFileCounts[ao.Name] {
-							continue
+							err = fmt.Errorf("declared output artifact %q was not produced: no files written to %s", ao.Name, ao.Path)
+							slog.Error("Declared artifact output not produced", slog.String("name", ao.Name), slog.String("path", ao.Path))
+							output = append(output, e.outputRunResult(err.Error()))
+							break
 						}
 					}
 					av, uploadErr := UploadArtifact(uploadCtx, ao, e.ArtifactProvider, e.ArtifactInlineThreshold, budget, meta)

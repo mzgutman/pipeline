@@ -276,6 +276,10 @@ func ValidatePipelineTaskArtifactBindings(ctx context.Context, bindings *Pipelin
 	}
 
 	errs = errs.Also(validateArtifactStorageConfig(ctx))
+
+	storageCfg := cfg.ArtifactStorage
+	contentStorageAvailable := storageCfg != nil && (storageCfg.Enabled || storageCfg.InlineThreshold > 0)
+
 	for i, binding := range bindings.Inputs {
 		if err := validateArtifactName(binding.Name, fmt.Sprintf("inputs[%d].name", i)); err != nil {
 			errs = errs.Also(err)
@@ -287,6 +291,12 @@ func ValidatePipelineTaskArtifactBindings(ctx context.Context, bindings *Pipelin
 			switch {
 			case len(parts) == 4 && parts[0] == PipelineTasks && parts[2] == PipelineTaskOutputs:
 				// tasks.<taskName>.outputs.<artifactName>
+				if !contentStorageAvailable {
+					errs = errs.Also(apis.ErrGeneric(
+						fmt.Sprintf("task-level binding references content artifact %q but content storage is disabled; set %q in ConfigMap %q or configure an inline-threshold",
+							binding.Name, "enabled", config.ArtifactStorageConfigName),
+						fmt.Sprintf("inputs[%d].from", i)))
+				}
 			case len(parts) == 3 && parts[0] == PipelineArtifacts && parts[1] == PipelineTaskInputs:
 				// artifacts.inputs.<name> — PipelineRun-provided input
 			default:

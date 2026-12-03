@@ -2398,6 +2398,55 @@ func TestWriteTerminationMessage_Compression(t *testing.T) {
 	}
 }
 
+func TestEntrypointer_DeclaredOutputNeverProduced(t *testing.T) {
+	tmpDir := t.TempDir()
+	stepDir := filepath.Join(tmpDir, "step-meta")
+	if err := os.MkdirAll(filepath.Join(stepDir, "results"), os.ModePerm); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(stepDir, "artifacts"), os.ModePerm); err != nil {
+		t.Fatal(err)
+	}
+	terminationFile, err := os.CreateTemp(tmpDir, "termination")
+	if err != nil {
+		t.Fatal(err)
+	}
+	terminationPath := terminationFile.Name()
+	terminationFile.Close()
+
+	outputDir := filepath.Join(tmpDir, "artifact-output")
+	if err := os.MkdirAll(outputDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	timeout := time.Duration(0)
+	err = Entrypointer{
+		Command:         []string{"echo", "done"},
+		Waiter:          &fakeWaiter{},
+		Runner:          &fakeRunner{},
+		PostWriter:      &fakePostWriter{},
+		TerminationPath: terminationPath,
+		StepMetadataDir: stepDir,
+		Timeout:         &timeout,
+		ArtifactOutputs: []ArtifactOutput{
+			{
+				Name: "missing-output",
+				Type: "content",
+				Path: outputDir,
+			},
+		},
+	}.Go()
+	if err == nil {
+		t.Fatal("expected error when declared output produces no files, got nil")
+	}
+	if !strings.Contains(err.Error(), "missing-output") {
+		t.Errorf("expected error to mention artifact name 'missing-output', got: %v", err)
+	}
+	if !strings.Contains(err.Error(), "not produced") {
+		t.Errorf("expected error to mention 'not produced', got: %v", err)
+	}
+}
+
 func TestCountFiles(t *testing.T) {
 	dir := t.TempDir()
 
