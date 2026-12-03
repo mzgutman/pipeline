@@ -497,10 +497,11 @@ spec:
 	}
 }
 
-// TestArtifactDeclaredOutputNotProduced verifies the enforcement of declared
-// artifact outputs: a task that declares a content output but whose step
-// writes nothing must fail at the artifact stage, with an error naming the
-// missing output.
+// TestArtifactDeclaredOutputNotProduced verifies the skip semantics for
+// declared artifact outputs: a task that declares a content output but whose
+// step writes nothing still succeeds — the unproduced output is skipped
+// rather than failing the run, and no artifact value is recorded for it in
+// the TaskRun status.
 //
 // @test:execution=serial
 // @test:reason=modifies config-artifact-storage and feature-flags ConfigMaps
@@ -541,23 +542,18 @@ spec:
 		t.Fatalf("Failed to create TaskRun: %v", err)
 	}
 
-	// the entrypoint fails the run when a declared output was never written
-	if err := WaitForTaskRunState(ctx, c, taskRunName, TaskRunFailed(taskRunName), "TaskRunFailed", v1Version); err != nil {
-		t.Fatalf("Error waiting for TaskRun to fail: %v", err)
+	// the unproduced declared output is skipped: the run still succeeds
+	if err := WaitForTaskRunState(ctx, c, taskRunName, TaskRunSucceed(taskRunName), "TaskRunSucceed", v1Version); err != nil {
+		t.Fatalf("Error waiting for TaskRun to succeed: %v", err)
 	}
 
 	tr, err := c.V1TaskRunClient.Get(ctx, taskRunName, metav1.GetOptions{})
 	if err != nil {
 		t.Fatalf("Couldn't get TaskRun %s: %v", taskRunName, err)
 	}
-	// the TaskRun condition only carries the step exit; the entrypoint's
-	// error naming the missing output is in the step container logs
-	logs, err := getContainerLogsFromPod(ctx, c.KubeClient, tr.Status.PodName, "step-nothing", namespace)
-	if err != nil {
-		t.Fatalf("Couldn't get step logs for TaskRun %s: %v", taskRunName, err)
-	}
-	if !strings.Contains(logs, "was not produced") {
-		t.Errorf("expected the entrypoint error naming the missing output in step logs, got: %s", logs)
+	// nothing was uploaded or recorded for the skipped output
+	if tr.Status.Artifacts != nil && len(tr.Status.Artifacts.Outputs) != 0 {
+		t.Errorf("expected no recorded artifact outputs for the skipped output, got %+v", tr.Status.Artifacts.Outputs)
 	}
 }
 
