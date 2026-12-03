@@ -302,6 +302,21 @@ func ValidatePipelineTaskArtifactBindings(ctx context.Context, bindings *Pipelin
 	return errs
 }
 
+// contentStorageAvailable returns true when content artifact storage is
+// configured — either OCI backend enabled or inline threshold set.
+func contentStorageAvailable(ctx context.Context) bool {
+	storageCfg := config.FromContextOrDefaults(ctx).ArtifactStorage
+	return storageCfg != nil && (storageCfg.Enabled || storageCfg.InlineThreshold > 0)
+}
+
+// allPipelineTasks combines tasks and finally lists into a single slice.
+func allPipelineTasks(tasks, finally []PipelineTask) []PipelineTask {
+	all := make([]PipelineTask, 0, len(tasks)+len(finally))
+	all = append(all, tasks...)
+	all = append(all, finally...)
+	return all
+}
+
 // validatePipelineArtifacts validates Pipeline.spec.artifacts declarations.
 func validatePipelineArtifacts(ctx context.Context, artifacts *PipelineArtifactDeclarations, tasks []PipelineTask, finally []PipelineTask) (errs *apis.FieldError) {
 	if artifacts == nil {
@@ -342,13 +357,11 @@ func validatePipelineArtifacts(ctx context.Context, artifacts *PipelineArtifactD
 	pipelineTaskNames := getPipelineTasksNames(tasks)
 	pipelineFinallyTaskNames := getPipelineTasksNames(finally)
 
-	storageCfg := config.FromContextOrDefaults(ctx).ArtifactStorage
-	contentStorageAvailable := storageCfg != nil && (storageCfg.Enabled || storageCfg.InlineThreshold > 0)
-
 	// Build a lookup of output artifact types from inline TaskSpecs so the
 	// storage check can distinguish content outputs (need storage) from
 	// reference outputs (never need storage). TaskRef outputs cannot be
 	// resolved at admission time — the check is skipped for those.
+	storageAvailable := contentStorageAvailable(ctx)
 	outputTypes := artifactOutputTypeLookup(tasks, finally)
 
 	outputNames := sets.NewString()
@@ -361,7 +374,7 @@ func validatePipelineArtifacts(ctx context.Context, artifacts *PipelineArtifactD
 		}
 		outputNames.Insert(out.Name)
 
-		if out.From != "" && !contentStorageAvailable {
+		if out.From != "" && !storageAvailable {
 			if isContentOutput(out.From, outputTypes) {
 				errs = errs.Also(apis.ErrGeneric(
 					fmt.Sprintf("pipeline binds content artifact %q but content storage is disabled; set %q in ConfigMap %q or configure an inline-threshold",
@@ -394,10 +407,7 @@ func validatePipelineArtifacts(ctx context.Context, artifacts *PipelineArtifactD
 		}
 	}
 
-	allTasks := make([]PipelineTask, 0, len(tasks)+len(finally))
-	allTasks = append(allTasks, tasks...)
-	allTasks = append(allTasks, finally...)
-	for _, pt := range allTasks {
+	for _, pt := range allPipelineTasks(tasks, finally) {
 		if pt.Artifacts == nil {
 			continue
 		}
@@ -410,8 +420,35 @@ func validatePipelineArtifacts(ctx context.Context, artifacts *PipelineArtifactD
 						"from").ViaFieldIndex("inputs", i).ViaField("artifacts").ViaField(pt.Name))
 				}
 			}
+		}
+	}
+
+	return errs
+}
+
+// validateTaskArtifactBindingStorage checks that task-level artifact bindings
+// referencing content outputs have content storage available. Called
+// unconditionally from pipeline validation — unlike validatePipelineArtifacts,
+// this does not depend on spec.artifacts being present.
+func validateTaskArtifactBindingStorage(ctx context.Context, tasks []PipelineTask, finally []PipelineTask) (errs *apis.FieldError) {
+	cfg := config.FromContextOrDefaults(ctx)
+	if cfg == nil || cfg.FeatureFlags == nil || !cfg.FeatureFlags.EnableArtifacts {
+		return nil
+	}
+	if contentStorageAvailable(ctx) {
+		return nil
+	}
+
+	outputTypes := artifactOutputTypeLookup(tasks, finally)
+
+	for _, pt := range allPipelineTasks(tasks, finally) {
+		if pt.Artifacts == nil {
+			continue
+		}
+		for i, binding := range pt.Artifacts.Inputs {
+			parts := strings.Split(binding.From, ".")
 			if len(parts) == 4 && parts[0] == PipelineTasks && parts[2] == PipelineTaskOutputs {
-				if !contentStorageAvailable && isContentOutput(binding.From, outputTypes) {
+				if isContentOutput(binding.From, outputTypes) {
 					errs = errs.Also(apis.ErrGeneric(
 						fmt.Sprintf("binding references content artifact %q but content storage is disabled; set %q in ConfigMap %q or configure an inline-threshold",
 							binding.Name, "enabled", config.ArtifactStorageConfigName),
