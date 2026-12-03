@@ -404,12 +404,11 @@ func TestValidatePipelineTaskArtifactBindings_StorageDisabled(t *testing.T) {
 		},
 	}
 
-	errs := ValidatePipelineTaskArtifactBindings(ctx, bindings)
-	if errs == nil {
-		t.Fatal("expected error when task-level binding references content artifact but storage is disabled")
-	}
-	if !strings.Contains(errs.Error(), "content storage is disabled") {
-		t.Errorf("expected 'content storage is disabled' in error, got: %v", errs)
+	// Per-task validation no longer checks storage — the type-aware check
+	// runs at pipeline level (validatePipelineArtifacts) where the
+	// referenced task's output type can be resolved.
+	if errs := ValidatePipelineTaskArtifactBindings(ctx, bindings); errs != nil {
+		t.Errorf("expected no error from per-task validation (storage check moved to pipeline level), got: %v", errs)
 	}
 }
 
@@ -1266,18 +1265,52 @@ func TestValidatePipelineArtifacts_CrossValidation(t *testing.T) {
 		},
 		// TEP-0192: content artifact bindings rejected when storage is disabled.
 		{
-			name:  "error: output binding rejected when storage disabled",
+			name:  "error: content output binding rejected when storage disabled",
+			ctxFn: artifactsEnabledCtx,
+			arts: &PipelineArtifactDeclarations{
+				Outputs: []PipelineArtifactOutput{
+					{Name: "archive", From: "tasks.build.outputs.archive"},
+				},
+			},
+			tasks: []PipelineTask{{
+				Name: "build",
+				TaskSpec: &EmbeddedTask{TaskSpec: TaskSpec{
+					Artifacts: &ArtifactDeclarations{
+						Outputs: []ArtifactDeclaration{{Name: "archive", Type: ArtifactTypeContent}},
+					},
+				}},
+			}},
+			wantErr: true,
+		},
+		{
+			name:  "valid: reference output binding accepted when storage disabled",
 			ctxFn: artifactsEnabledCtx,
 			arts: &PipelineArtifactDeclarations{
 				Outputs: []PipelineArtifactOutput{
 					{Name: "image", From: "tasks.build.outputs.image"},
 				},
 			},
-			tasks:   []PipelineTask{{Name: "build"}},
-			wantErr: true,
+			tasks: []PipelineTask{{
+				Name: "build",
+				TaskSpec: &EmbeddedTask{TaskSpec: TaskSpec{
+					Artifacts: &ArtifactDeclarations{
+						Outputs: []ArtifactDeclaration{{Name: "image", Type: ArtifactTypeReference}},
+					},
+				}},
+			}},
 		},
 		{
-			name: "valid: output binding accepted when inline threshold set",
+			name:  "valid: TaskRef output binding skipped when storage disabled (type unresolvable)",
+			ctxFn: artifactsEnabledCtx,
+			arts: &PipelineArtifactDeclarations{
+				Outputs: []PipelineArtifactOutput{
+					{Name: "image", From: "tasks.build.outputs.image"},
+				},
+			},
+			tasks: []PipelineTask{{Name: "build", TaskRef: &TaskRef{Name: "build-task"}}},
+		},
+		{
+			name: "valid: content output binding accepted when inline threshold set",
 			ctxFn: func() context.Context {
 				return contextWithArtifactStorage(&config.ArtifactStorage{
 					Enabled:         false,
@@ -1286,10 +1319,17 @@ func TestValidatePipelineArtifacts_CrossValidation(t *testing.T) {
 			},
 			arts: &PipelineArtifactDeclarations{
 				Outputs: []PipelineArtifactOutput{
-					{Name: "image", From: "tasks.build.outputs.image"},
+					{Name: "archive", From: "tasks.build.outputs.archive"},
 				},
 			},
-			tasks: []PipelineTask{{Name: "build"}},
+			tasks: []PipelineTask{{
+				Name: "build",
+				TaskSpec: &EmbeddedTask{TaskSpec: TaskSpec{
+					Artifacts: &ArtifactDeclarations{
+						Outputs: []ArtifactDeclaration{{Name: "archive", Type: ArtifactTypeContent}},
+					},
+				}},
+			}},
 		},
 	}
 
