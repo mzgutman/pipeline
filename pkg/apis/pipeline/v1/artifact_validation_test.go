@@ -391,8 +391,54 @@ func TestValidatePipelineTaskArtifactBindings_Valid(t *testing.T) {
 		},
 	}
 
-	if errs := ValidatePipelineTaskArtifactBindings(artifactsEnabledCtx(), bindings); errs != nil {
+	if errs := ValidatePipelineTaskArtifactBindings(artifactsWithStorageCtx(), bindings); errs != nil {
 		t.Errorf("expected no errors, got: %v", errs)
+	}
+}
+
+func TestValidatePipelineTaskArtifactBindings_StorageDisabled(t *testing.T) {
+	ctx := artifactsEnabledCtx() // artifacts feature on, but no storage configured
+	bindings := &PipelineTaskArtifacts{
+		Inputs: []PipelineTaskArtifactBinding{
+			{Name: "source", From: "tasks.build.outputs.image"},
+		},
+	}
+
+	errs := ValidatePipelineTaskArtifactBindings(ctx, bindings)
+	if errs == nil {
+		t.Fatal("expected error when task-level binding references content artifact but storage is disabled")
+	}
+	if !strings.Contains(errs.Error(), "content storage is disabled") {
+		t.Errorf("expected 'content storage is disabled' in error, got: %v", errs)
+	}
+}
+
+func TestValidatePipelineTaskArtifactBindings_StorageDisabled_PipelineInputAllowed(t *testing.T) {
+	ctx := artifactsEnabledCtx() // artifacts feature on, but no storage configured
+	bindings := &PipelineTaskArtifacts{
+		Inputs: []PipelineTaskArtifactBinding{
+			{Name: "source", From: "artifacts.inputs.source"},
+		},
+	}
+
+	if errs := ValidatePipelineTaskArtifactBindings(ctx, bindings); errs != nil {
+		t.Errorf("expected no error for pipeline input binding when storage is disabled, got: %v", errs)
+	}
+}
+
+func TestValidatePipelineTaskArtifactBindings_StorageDisabled_InlineThresholdAllowed(t *testing.T) {
+	ctx := contextWithArtifactStorage(&config.ArtifactStorage{
+		Enabled:         false,
+		InlineThreshold: 512,
+	})
+	bindings := &PipelineTaskArtifacts{
+		Inputs: []PipelineTaskArtifactBinding{
+			{Name: "source", From: "tasks.build.outputs.image"},
+		},
+	}
+
+	if errs := ValidatePipelineTaskArtifactBindings(ctx, bindings); errs != nil {
+		t.Errorf("expected no error when inline threshold is set, got: %v", errs)
 	}
 }
 

@@ -220,13 +220,22 @@ func DownloadArtifact(ctx context.Context, input ArtifactInput, provider artifac
 		Digest:   digestStr,
 	}
 
-	rc, err := artifactstorage.VerifiedFetch(ctx, provider, storageRef)
+	rc, err := provider.Fetch(ctx, storageRef)
 	if err != nil {
 		return fmt.Errorf("fetching artifact %q from %s: %w", input.Name, input.URI, err)
 	}
 	defer rc.Close()
 
-	return extractTarGz(rc, input.Path)
+	data, err := io.ReadAll(rc)
+	if err != nil {
+		return fmt.Errorf("reading artifact %q from %s: %w", input.Name, input.URI, err)
+	}
+
+	if err := verifyDigest(data, input.Digest); err != nil {
+		return fmt.Errorf("registry artifact %q: %w", input.Name, err)
+	}
+
+	return extractTarGz(bytes.NewReader(data), input.Path)
 }
 
 // verifyAndExtractInlineArtifact decodes base64 inline data, verifies its digest if
