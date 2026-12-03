@@ -277,9 +277,6 @@ func ValidatePipelineTaskArtifactBindings(ctx context.Context, bindings *Pipelin
 
 	errs = errs.Also(validateArtifactStorageConfig(ctx))
 
-	storageCfg := cfg.ArtifactStorage
-	contentStorageAvailable := storageCfg != nil && (storageCfg.Enabled || storageCfg.InlineThreshold > 0)
-
 	for i, binding := range bindings.Inputs {
 		if err := validateArtifactName(binding.Name, fmt.Sprintf("inputs[%d].name", i)); err != nil {
 			errs = errs.Also(err)
@@ -291,12 +288,6 @@ func ValidatePipelineTaskArtifactBindings(ctx context.Context, bindings *Pipelin
 			switch {
 			case len(parts) == 4 && parts[0] == PipelineTasks && parts[2] == PipelineTaskOutputs:
 				// tasks.<taskName>.outputs.<artifactName>
-				if !contentStorageAvailable {
-					errs = errs.Also(apis.ErrGeneric(
-						fmt.Sprintf("task-level binding references content artifact %q but content storage is disabled; set %q in ConfigMap %q or configure an inline-threshold",
-							binding.Name, "enabled", config.ArtifactStorageConfigName),
-						fmt.Sprintf("inputs[%d].from", i)))
-				}
 			case len(parts) == 3 && parts[0] == PipelineArtifacts && parts[1] == PipelineTaskInputs:
 				// artifacts.inputs.<name> — PipelineRun-provided input
 			default:
@@ -351,10 +342,14 @@ func validatePipelineArtifacts(ctx context.Context, artifacts *PipelineArtifactD
 	pipelineTaskNames := getPipelineTasksNames(tasks)
 	pipelineFinallyTaskNames := getPipelineTasksNames(finally)
 
-	// reject content artifact bindings at admission when
-	// content storage is disabled and inline threshold is zero instead of failing at runtime.
 	storageCfg := config.FromContextOrDefaults(ctx).ArtifactStorage
 	contentStorageAvailable := storageCfg != nil && (storageCfg.Enabled || storageCfg.InlineThreshold > 0)
+
+	// Build a lookup of output artifact types from inline TaskSpecs so the
+	// storage check can distinguish content outputs (need storage) from
+	// reference outputs (never need storage). TaskRef outputs cannot be
+	// resolved at admission time — the check is skipped for those.
+	outputTypes := artifactOutputTypeLookup(tasks, finally)
 
 	outputNames := sets.NewString()
 	for idx, out := range artifacts.Outputs {
@@ -367,10 +362,12 @@ func validatePipelineArtifacts(ctx context.Context, artifacts *PipelineArtifactD
 		outputNames.Insert(out.Name)
 
 		if out.From != "" && !contentStorageAvailable {
-			errs = errs.Also(apis.ErrGeneric(
-				fmt.Sprintf("pipeline binds content artifact %q but content storage is disabled; set %q in ConfigMap %q or configure an inline-threshold",
-					out.Name, "enabled", config.ArtifactStorageConfigName),
-				fmt.Sprintf("artifacts.outputs[%d].from", idx)))
+			if isContentOutput(out.From, outputTypes) {
+				errs = errs.Also(apis.ErrGeneric(
+					fmt.Sprintf("pipeline binds content artifact %q but content storage is disabled; set %q in ConfigMap %q or configure an inline-threshold",
+						out.Name, "enabled", config.ArtifactStorageConfigName),
+					fmt.Sprintf("artifacts.outputs[%d].from", idx)))
+			}
 		}
 
 		if out.From == "" {
@@ -413,8 +410,54 @@ func validatePipelineArtifacts(ctx context.Context, artifacts *PipelineArtifactD
 						"from").ViaFieldIndex("inputs", i).ViaField("artifacts").ViaField(pt.Name))
 				}
 			}
+			if len(parts) == 4 && parts[0] == PipelineTasks && parts[2] == PipelineTaskOutputs {
+				if !contentStorageAvailable && isContentOutput(binding.From, outputTypes) {
+					errs = errs.Also(apis.ErrGeneric(
+						fmt.Sprintf("binding references content artifact %q but content storage is disabled; set %q in ConfigMap %q or configure an inline-threshold",
+							binding.Name, "enabled", config.ArtifactStorageConfigName),
+						fmt.Sprintf("inputs[%d].from", i)).ViaField("artifacts").ViaField(pt.Name))
+				}
+			}
 		}
 	}
 
 	return errs
+}
+
+// artifactOutputTypeLookup builds a map of "taskName.outputName" → ArtifactType
+// from inline TaskSpecs. TaskRef-based tasks are omitted (type unknown at
+// admission time).
+func artifactOutputTypeLookup(tasks, finally []PipelineTask) map[string]ArtifactType {
+	m := make(map[string]ArtifactType)
+	for _, list := range [][]PipelineTask{tasks, finally} {
+		for _, pt := range list {
+			if pt.TaskSpec == nil || pt.TaskSpec.Artifacts == nil {
+				continue
+			}
+			for _, out := range pt.TaskSpec.Artifacts.Outputs {
+				t := out.Type
+				if t == "" {
+					t = ArtifactTypeContent
+				}
+				m[pt.Name+"."+out.Name] = t
+			}
+		}
+	}
+	return m
+}
+
+// isContentOutput returns true if the binding's from reference points to a
+// content output. If the referenced output's type cannot be resolved (TaskRef),
+// it returns false to avoid a false rejection.
+func isContentOutput(from string, outputTypes map[string]ArtifactType) bool {
+	parts := strings.Split(from, ".")
+	if len(parts) != 4 {
+		return false
+	}
+	key := parts[1] + "." + parts[3]
+	t, ok := outputTypes[key]
+	if !ok {
+		return false
+	}
+	return t == ArtifactTypeContent
 }
