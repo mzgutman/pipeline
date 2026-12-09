@@ -135,6 +135,88 @@ func TestResolveArtifactInputsForTask_PipelineRunInputs(t *testing.T) {
 	}
 }
 
+func TestResolveArtifactInputsForTask_MatrixValues(t *testing.T) {
+	pt := &v1.PipelineTask{
+		Name: "consume",
+		Artifacts: &v1.PipelineTaskArtifacts{
+			Inputs: []v1.PipelineTaskArtifactBinding{
+				{Name: "image", From: "tasks.produce.outputs.image"},
+			},
+		},
+	}
+
+	taskArtifacts := map[string]*v1.Artifacts{
+		"produce": {
+			Outputs: []v1.Artifact{
+				{
+					Name: "image",
+					Values: []v1.ArtifactValue{
+						{Uri: "registry:5000/app@sha256:1111", Digest: map[v1.Algorithm]string{"sha256": "1111"}},
+						{Uri: "registry:5000/app@sha256:2222", Digest: map[v1.Algorithm]string{"sha256": "2222"}},
+					},
+				},
+			},
+		},
+	}
+
+	resolved, err := ResolveArtifactInputsForTask(pt, taskArtifacts, nil)
+	if err != nil {
+		t.Fatalf("ResolveArtifactInputsForTask() error = %v", err)
+	}
+
+	if len(resolved) != 2 {
+		t.Fatalf("expected 2 resolved inputs (one per matrix value), got %d", len(resolved))
+	}
+	for i, want := range []string{
+		"/tekton/artifacts/inputs/image/0",
+		"/tekton/artifacts/inputs/image/1",
+	} {
+		if resolved[i].Path != want {
+			t.Errorf("expected path %q, got %q", want, resolved[i].Path)
+		}
+		if resolved[i].Name != "image" {
+			t.Errorf("expected name 'image', got %q", resolved[i].Name)
+		}
+	}
+	if resolved[0].URI != "registry:5000/app@sha256:1111" || resolved[1].URI != "registry:5000/app@sha256:2222" {
+		t.Errorf("expected each value's URI on its own entry, got %q, %q", resolved[0].URI, resolved[1].URI)
+	}
+}
+
+func TestResolveArtifactInputsForTask_SingleValueKeepsBasePath(t *testing.T) {
+	pt := &v1.PipelineTask{
+		Name: "consume",
+		Artifacts: &v1.PipelineTaskArtifacts{
+			Inputs: []v1.PipelineTaskArtifactBinding{
+				{Name: "image", From: "tasks.produce.outputs.image"},
+			},
+		},
+	}
+
+	taskArtifacts := map[string]*v1.Artifacts{
+		"produce": {
+			Outputs: []v1.Artifact{
+				{
+					Name:   "image",
+					Values: []v1.ArtifactValue{{Uri: "registry:5000/app@sha256:1111"}},
+				},
+			},
+		},
+	}
+
+	resolved, err := ResolveArtifactInputsForTask(pt, taskArtifacts, nil)
+	if err != nil {
+		t.Fatalf("ResolveArtifactInputsForTask() error = %v", err)
+	}
+
+	if len(resolved) != 1 {
+		t.Fatalf("expected 1 resolved input, got %d", len(resolved))
+	}
+	if resolved[0].Path != "/tekton/artifacts/inputs/image" {
+		t.Errorf("single value must keep the base input path, got %q", resolved[0].Path)
+	}
+}
+
 func TestResolvedArtifactInputsJSON(t *testing.T) {
 	inputs := []entrypoint.ArtifactInput{
 		{Name: "data", URI: "registry:5000/x@sha256:abc", Path: "/workspace/artifacts/inputs/data"},

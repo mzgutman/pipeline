@@ -700,13 +700,25 @@ func ApplyArtifactDeclarationPaths(spec *v1.TaskSpec, resolvedInputsJSON string)
 		}
 		var inputs []artifactInput
 		if err := json.Unmarshal([]byte(resolvedInputsJSON), &inputs); err == nil {
+			// A matrixed producer resolves to several entries with the same
+			// name (one per value); join them so $(inputs.<name>.uri) and
+			// $(inputs.<name>.digest) expose all values instead of the last
+			// one winning.
+			uris := map[string][]string{}
+			digests := map[string][]string{}
 			for _, input := range inputs {
 				if input.URI != "" {
-					stringReplacements[fmt.Sprintf("inputs.%s.uri", input.Name)] = input.URI
+					uris[input.Name] = append(uris[input.Name], input.URI)
 				}
 				if sha, ok := input.Digest["sha256"]; ok {
-					stringReplacements[fmt.Sprintf("inputs.%s.digest", input.Name)] = "sha256:" + sha
+					digests[input.Name] = append(digests[input.Name], "sha256:"+sha)
 				}
+			}
+			for name, us := range uris {
+				stringReplacements[fmt.Sprintf("inputs.%s.uri", name)] = strings.Join(us, " ")
+			}
+			for name, ds := range digests {
+				stringReplacements[fmt.Sprintf("inputs.%s.digest", name)] = strings.Join(ds, " ")
 			}
 		}
 	}

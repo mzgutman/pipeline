@@ -710,12 +710,23 @@ func PropagateArtifacts(rpt *ResolvedPipelineTask, runStates PipelineRunState, p
 					stringReplacements[fmt.Sprintf("tasks.%s.outputs", taskName)] = string(ob)
 				}
 				if len(output.Values) > 0 {
-					v := output.Values[0]
-					if v.Uri != "" {
-						stringReplacements[fmt.Sprintf("tasks.%s.outputs.%s.uri", taskName, output.Name)] = v.Uri
+					// All values are exposed: a matrixed producer carries one
+					// value per combination, and the shorthands join them
+					// (space-separated) rather than truncating to the first.
+					var uris, digests []string
+					for _, v := range output.Values {
+						if v.Uri != "" {
+							uris = append(uris, v.Uri)
+						}
+						if sha, ok := v.Digest["sha256"]; ok {
+							digests = append(digests, "sha256:"+sha)
+						}
 					}
-					if sha, ok := v.Digest["sha256"]; ok {
-						stringReplacements[fmt.Sprintf("tasks.%s.outputs.%s.digest", taskName, output.Name)] = "sha256:" + sha
+					if len(uris) > 0 {
+						stringReplacements[fmt.Sprintf("tasks.%s.outputs.%s.uri", taskName, output.Name)] = strings.Join(uris, " ")
+					}
+					if len(digests) > 0 {
+						stringReplacements[fmt.Sprintf("tasks.%s.outputs.%s.digest", taskName, output.Name)] = strings.Join(digests, " ")
 					}
 				}
 			}
@@ -724,12 +735,20 @@ func PropagateArtifacts(rpt *ResolvedPipelineTask, runStates PipelineRunState, p
 
 	for _, in := range pipelineRunInputs {
 		if len(in.Values) > 0 {
-			v := in.Values[0]
-			if v.Uri != "" {
-				stringReplacements[fmt.Sprintf("artifacts.inputs.%s.uri", in.Name)] = v.Uri
+			var uris, digests []string
+			for _, v := range in.Values {
+				if v.Uri != "" {
+					uris = append(uris, v.Uri)
+				}
+				if sha, ok := v.Digest["sha256"]; ok {
+					digests = append(digests, "sha256:"+sha)
+				}
 			}
-			if sha, ok := v.Digest["sha256"]; ok {
-				stringReplacements[fmt.Sprintf("artifacts.inputs.%s.digest", in.Name)] = "sha256:" + sha
+			if len(uris) > 0 {
+				stringReplacements[fmt.Sprintf("artifacts.inputs.%s.uri", in.Name)] = strings.Join(uris, " ")
+			}
+			if len(digests) > 0 {
+				stringReplacements[fmt.Sprintf("artifacts.inputs.%s.digest", in.Name)] = strings.Join(digests, " ")
 			}
 		}
 	}
