@@ -211,6 +211,53 @@ func TestApplyArtifactDeclarationPaths_ExplicitTypeOverridesStepType(t *testing.
 	}
 }
 
+func TestApplyArtifactDeclarationPaths_PersistsInheritedTypeAndMediaType(t *testing.T) {
+	spec := &v1.TaskSpec{
+		Artifacts: &v1.ArtifactDeclarations{
+			Outputs: []v1.ArtifactDeclaration{
+				{
+					Name:    "image",
+					Subject: true,
+					Value:   "$(steps.push.artifacts.image)",
+				},
+				{
+					// explicit type and media type on the Task must win
+					Name:      "report",
+					Type:      v1.ArtifactTypeContent,
+					MediaType: "application/custom",
+					Value:     "$(steps.push.artifacts.report)",
+				},
+			},
+		},
+		Steps: []v1.Step{{
+			Name:  "push",
+			Image: "buildah",
+			Artifacts: &v1.StepArtifacts{
+				Outputs: []v1.ArtifactDeclaration{
+					{Name: "image", Type: v1.ArtifactTypeReference, MediaType: "application/vnd.oci.image.manifest.v1+json"},
+					{Name: "report", Type: v1.ArtifactTypeReference, MediaType: "application/vnd.step.declared"},
+				},
+			},
+			Script: `echo done`,
+		}},
+	}
+
+	got := resources.ApplyArtifactDeclarationPaths(spec, "")
+
+	if got.Artifacts.Outputs[0].Type != v1.ArtifactTypeReference {
+		t.Errorf("expected the inherited type to be persisted on the Task declaration, got %q", got.Artifacts.Outputs[0].Type)
+	}
+	if got.Artifacts.Outputs[0].MediaType != "application/vnd.oci.image.manifest.v1+json" {
+		t.Errorf("expected the inherited media type to be persisted on the Task declaration, got %q", got.Artifacts.Outputs[0].MediaType)
+	}
+	if got.Artifacts.Outputs[1].Type != v1.ArtifactTypeContent {
+		t.Errorf("expected the explicit Task type to be preserved, got %q", got.Artifacts.Outputs[1].Type)
+	}
+	if got.Artifacts.Outputs[1].MediaType != "application/custom" {
+		t.Errorf("expected the explicit Task media type to be preserved, got %q", got.Artifacts.Outputs[1].MediaType)
+	}
+}
+
 func TestApplyArtifacts_StepScopedArtifactPaths(t *testing.T) {
 	spec := &v1.TaskSpec{
 		Steps: []v1.Step{{

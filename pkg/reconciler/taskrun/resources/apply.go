@@ -673,19 +673,30 @@ func ApplyArtifactDeclarationPaths(spec *v1.TaskSpec, resolvedInputsJSON string)
 	for _, input := range spec.Artifacts.Inputs {
 		stringReplacements[fmt.Sprintf("inputs.%s.path", input.Name)] = filepath.Join(pipeline.ArtifactsDir, "inputs", input.Name)
 	}
-	for _, output := range spec.Artifacts.Outputs {
-		outputType := output.Type
+	for i := range spec.Artifacts.Outputs {
+		output := &spec.Artifacts.Outputs[i]
 		if output.Value != "" {
 			if matches := artifactref.StepArtifactValueRegex.FindStringSubmatch(output.Value); len(matches) == 3 {
 				key := matches[1] + "." + matches[2]
 				if stepArt, ok := stepArtifactIndex[key]; ok {
-					if outputType == "" {
-						outputType = stepArt.Type
+					// TEP-0192: a Task surfacing a StepAction output via
+					// `value: $(steps.<step>.artifacts.<name>)` inherits the
+					// type and media type declared on the StepAction. Persist
+					// the inherited values on the Task declaration: they must
+					// reach the entrypoint args, which default an empty type
+					// to "content" and would then watch the wrong path for
+					// reference outputs (the artifact would be silently
+					// dropped from the TaskRun status).
+					if output.Type == "" {
+						output.Type = stepArt.Type
+					}
+					if output.MediaType == "" {
+						output.MediaType = stepArt.MediaType
 					}
 				}
 			}
 		}
-		if outputType == v1.ArtifactTypeReference {
+		if output.Type == v1.ArtifactTypeReference {
 			stringReplacements[fmt.Sprintf("outputs.%s.uri", output.Name)] = filepath.Join(pipeline.ArtifactsDir, "outputs", output.Name+".uri")
 		} else {
 			stringReplacements[fmt.Sprintf("outputs.%s.path", output.Name)] = filepath.Join(pipeline.ArtifactsDir, "outputs", output.Name)
