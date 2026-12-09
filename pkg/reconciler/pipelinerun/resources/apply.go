@@ -905,7 +905,7 @@ func ApplyTaskArtifactsToPipelineArtifacts(
 	var resolved []v1.Artifact
 	for _, out := range outputs {
 		parts := strings.Split(out.From, ".")
-		if len(parts) != 4 || (parts[0] != "tasks" && parts[0] != "finally") || parts[2] != "outputs" {
+		if len(parts) != 4 || (parts[0] != v1.PipelineTasks && parts[0] != v1.PipelineFinallyTasks) || parts[2] != v1.PipelineTaskOutputs {
 			continue
 		}
 		taskName, artifactName := parts[1], parts[3]

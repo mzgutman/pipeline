@@ -50,7 +50,7 @@ func resolveArtifactBinding(from string, taskArtifacts map[string]*v1.Artifacts,
 		return nil, fmt.Errorf("pipeline artifact input %q not found in PipelineRun inputs", inputName)
 	}
 
-	if len(parts) != 4 || parts[0] != "tasks" || parts[2] != "outputs" {
+	if len(parts) != 4 || parts[0] != v1.PipelineTasks || parts[2] != v1.PipelineTaskOutputs {
 		return nil, fmt.Errorf("invalid artifact binding format %q, expected 'tasks.<taskName>.outputs.<artifactName>' or 'artifacts.inputs.<name>'", from)
 	}
 

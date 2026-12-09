@@ -1101,6 +1101,27 @@ func (c *Reconciler) runNextSchedulableTask(ctx context.Context, pr *v1.Pipeline
 				"Task %q failed result validation: %v", rpt.PipelineTask.Name, err)
 		}
 	}
+
+	for _, rpt := range nextRpts {
+		if err := resources.CheckMissingArtifactReferences(pipelineRunFacts.State, rpt); err != nil {
+			var missingArtifactErr *resources.MissingArtifactFromCompletedTaskError
+			if errors.As(err, &missingArtifactErr) {
+				logger.Errorf("Failed to resolve artifact reference for %q with error %v", pr.Name, err)
+			} else {
+				logger.Infof("Failed to resolve artifact reference for %q with error %v", pr.Name, err)
+			}
+			nextRpts = nil
+			logger.Infof("Adding the task %q to the validation failed list", rpt.PipelineTask.Name)
+			pipelineRunFacts.ValidationFailedTask = append(pipelineRunFacts.ValidationFailedTask, rpt)
+			if pipelineRunFacts.ValidationFailedErrors == nil {
+				pipelineRunFacts.ValidationFailedErrors = make(map[string]string)
+			}
+			pipelineRunFacts.ValidationFailedErrors[rpt.PipelineTask.Name] = err.Error()
+			recorder.Eventf(pr, corev1.EventTypeWarning, "ArtifactValidationFailed",
+				"Task %q failed artifact validation: %v", rpt.PipelineTask.Name, err)
+		}
+	}
+
 	// GetFinalTasks only returns final tasks when a DAG is complete
 	fNextRpts := pipelineRunFacts.GetFinalTasks()
 	if len(fNextRpts) != 0 {
@@ -1514,8 +1535,9 @@ func (c *Reconciler) createTaskRun(ctx context.Context, taskRunName string, para
 		}
 		resolvedInputs, resolveErr := resources.ResolveArtifactInputsForTask(rpt.PipelineTask, taskArtifacts, prInputs)
 		if resolveErr != nil {
-			logger.Warnf("Failed to resolve artifact inputs for task %s: %v", rpt.PipelineTask.Name, resolveErr)
-		} else if len(resolvedInputs) > 0 {
+			return nil, fmt.Errorf("failed to resolve artifact inputs for task %s: %w", rpt.PipelineTask.Name, resolveErr)
+		}
+		if len(resolvedInputs) > 0 {
 			inputsJSON, err := json.Marshal(resolvedInputs)
 			if err != nil {
 				return nil, err

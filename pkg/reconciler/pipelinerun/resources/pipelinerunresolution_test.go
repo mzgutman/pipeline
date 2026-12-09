@@ -6551,3 +6551,301 @@ func TestSetChildPipelineRunsAndResolvedPipeline(t *testing.T) {
 		})
 	}
 }
+
+func TestCheckMissingArtifactReferences(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		state        PipelineRunState
+		target       *ResolvedPipelineTask
+		wantErr      string
+		wantTypedErr bool
+	}{{
+		name: "artifact exists in upstream task",
+		state: PipelineRunState{{
+			PipelineTask: &v1.PipelineTask{Name: "producer", TaskRef: &v1.TaskRef{Name: "task"}},
+			TaskRunNames: []string{"pipelinerun-producer"},
+			TaskRuns: []*v1.TaskRun{func() *v1.TaskRun {
+				tr := makeSucceeded(trs[0])
+				tr.Status.Artifacts = &v1.Artifacts{
+					Outputs: []v1.Artifact{{
+						Name:   "image",
+						Values: []v1.ArtifactValue{{Uri: "gcr.io/foo/bar"}},
+					}},
+				}
+				return tr
+			}()},
+			ResolvedTask: &resources.ResolvedTask{TaskSpec: &task.Spec},
+		}},
+		target: &ResolvedPipelineTask{
+			PipelineTask: &v1.PipelineTask{
+				Name:    "consumer",
+				TaskRef: &v1.TaskRef{Name: "task"},
+				Artifacts: &v1.PipelineTaskArtifacts{
+					Inputs: []v1.PipelineTaskArtifactBinding{{
+						Name: "image",
+						From: "tasks.producer.outputs.image",
+					}},
+				},
+			},
+			ResolvedTask: &resources.ResolvedTask{TaskSpec: &task.Spec},
+		},
+	}, {
+		name: "artifact missing from successful upstream task",
+		state: PipelineRunState{{
+			PipelineTask: &v1.PipelineTask{Name: "producer", TaskRef: &v1.TaskRef{Name: "task"}},
+			TaskRunNames: []string{"pipelinerun-producer"},
+			TaskRuns:     []*v1.TaskRun{makeSucceeded(trs[0])},
+			ResolvedTask: &resources.ResolvedTask{TaskSpec: &task.Spec},
+		}},
+		target: &ResolvedPipelineTask{
+			PipelineTask: &v1.PipelineTask{
+				Name:    "consumer",
+				TaskRef: &v1.TaskRef{Name: "task"},
+				Artifacts: &v1.PipelineTaskArtifacts{
+					Inputs: []v1.PipelineTaskArtifactBinding{{
+						Name: "image",
+						From: "tasks.producer.outputs.image",
+					}},
+				},
+			},
+			ResolvedTask: &resources.ResolvedTask{TaskSpec: &task.Spec},
+		},
+		wantErr:      `task "producer" completed successfully but did not emit the artifact "image", which is referenced by task "consumer"`,
+		wantTypedErr: true,
+	}, {
+		name: "artifact missing from failed upstream task",
+		state: PipelineRunState{{
+			PipelineTask: &v1.PipelineTask{Name: "producer", TaskRef: &v1.TaskRef{Name: "task"}},
+			TaskRunNames: []string{"pipelinerun-producer"},
+			TaskRuns:     []*v1.TaskRun{makeFailed(trs[0])},
+			ResolvedTask: &resources.ResolvedTask{TaskSpec: &task.Spec},
+		}},
+		target: &ResolvedPipelineTask{
+			PipelineTask: &v1.PipelineTask{
+				Name:    "consumer",
+				TaskRef: &v1.TaskRef{Name: "task"},
+				Artifacts: &v1.PipelineTaskArtifacts{
+					Inputs: []v1.PipelineTaskArtifactBinding{{
+						Name: "image",
+						From: "tasks.producer.outputs.image",
+					}},
+				},
+			},
+			ResolvedTask: &resources.ResolvedTask{TaskSpec: &task.Spec},
+		},
+		wantErr:      `artifact reference error: task "producer" has no artifacts`,
+		wantTypedErr: false,
+	}, {
+		name: "no artifact inputs on target",
+		state: PipelineRunState{{
+			PipelineTask: &v1.PipelineTask{Name: "producer", TaskRef: &v1.TaskRef{Name: "task"}},
+			TaskRunNames: []string{"pipelinerun-producer"},
+			TaskRuns:     []*v1.TaskRun{makeSucceeded(trs[0])},
+			ResolvedTask: &resources.ResolvedTask{TaskSpec: &task.Spec},
+		}},
+		target: &ResolvedPipelineTask{
+			PipelineTask: &v1.PipelineTask{
+				Name:    "consumer",
+				TaskRef: &v1.TaskRef{Name: "task"},
+			},
+			ResolvedTask: &resources.ResolvedTask{TaskSpec: &task.Spec},
+		},
+	}, {
+		name:  "upstream task not in state",
+		state: PipelineRunState{},
+		target: &ResolvedPipelineTask{
+			PipelineTask: &v1.PipelineTask{
+				Name:    "consumer",
+				TaskRef: &v1.TaskRef{Name: "task"},
+				Artifacts: &v1.PipelineTaskArtifacts{
+					Inputs: []v1.PipelineTaskArtifactBinding{{
+						Name: "image",
+						From: "tasks.missing-task.outputs.image",
+					}},
+				},
+			},
+			ResolvedTask: &resources.ResolvedTask{TaskSpec: &task.Spec},
+		},
+		wantErr: `artifact reference error: could not find task "missing-task" in internal pipelineRunState`,
+	}} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := CheckMissingArtifactReferences(tc.state, tc.target)
+			if tc.wantErr == "" {
+				if err != nil {
+					t.Errorf("CheckMissingArtifactReferences() unexpected error: %v", err)
+				}
+				return
+			}
+			if err == nil {
+				t.Fatalf("CheckMissingArtifactReferences() expected error %q but got nil", tc.wantErr)
+			}
+			if err.Error() != tc.wantErr {
+				t.Errorf("CheckMissingArtifactReferences() error = %q, want %q", err.Error(), tc.wantErr)
+			}
+			if tc.wantTypedErr {
+				var missingArtifactErr *MissingArtifactFromCompletedTaskError
+				if !errors.As(err, &missingArtifactErr) {
+					t.Errorf("expected MissingArtifactFromCompletedTaskError but got %T", err)
+				}
+			}
+		})
+	}
+}
+
+func TestSkipBecauseArtifactReferencesAreMissing(t *testing.T) {
+	producerTask := v1.PipelineTask{Name: "producer", TaskRef: &v1.TaskRef{Name: "task"}}
+	for _, tc := range []struct {
+		name     string
+		state    PipelineRunState
+		expected map[string]bool
+	}{{
+		name: "artifact missing and consumer has OnError continue",
+		state: PipelineRunState{{
+			PipelineTask: &producerTask,
+			TaskRunNames: []string{"pipelinerun-producer"},
+			TaskRuns:     []*v1.TaskRun{makeSucceeded(trs[0])},
+			ResolvedTask: &resources.ResolvedTask{TaskSpec: &task.Spec},
+		}, {
+			PipelineTask: &v1.PipelineTask{
+				Name:    "consumer",
+				TaskRef: &v1.TaskRef{Name: "task"},
+				OnError: v1.PipelineTaskContinue,
+				Artifacts: &v1.PipelineTaskArtifacts{
+					Inputs: []v1.PipelineTaskArtifactBinding{{
+						Name: "image",
+						From: "tasks.producer.outputs.image",
+					}},
+				},
+			},
+			TaskRuns:     nil,
+			ResolvedTask: &resources.ResolvedTask{TaskSpec: &task.Spec},
+		}},
+		expected: map[string]bool{
+			"consumer": true,
+		},
+	}, {
+		name: "artifact present - consumer not skipped",
+		state: PipelineRunState{{
+			PipelineTask: &producerTask,
+			TaskRunNames: []string{"pipelinerun-producer"},
+			TaskRuns: []*v1.TaskRun{func() *v1.TaskRun {
+				tr := makeSucceeded(trs[0])
+				tr.Status.Artifacts = &v1.Artifacts{
+					Outputs: []v1.Artifact{{
+						Name:   "image",
+						Values: []v1.ArtifactValue{{Uri: "gcr.io/foo/bar"}},
+					}},
+				}
+				return tr
+			}()},
+			ResolvedTask: &resources.ResolvedTask{TaskSpec: &task.Spec},
+		}, {
+			PipelineTask: &v1.PipelineTask{
+				Name:    "consumer",
+				TaskRef: &v1.TaskRef{Name: "task"},
+				OnError: v1.PipelineTaskContinue,
+				Artifacts: &v1.PipelineTaskArtifacts{
+					Inputs: []v1.PipelineTaskArtifactBinding{{
+						Name: "image",
+						From: "tasks.producer.outputs.image",
+					}},
+				},
+			},
+			TaskRuns:     nil,
+			ResolvedTask: &resources.ResolvedTask{TaskSpec: &task.Spec},
+		}},
+		expected: map[string]bool{
+			"consumer": false,
+		},
+	}, {
+		name: "no artifact references - consumer not skipped",
+		state: PipelineRunState{{
+			PipelineTask: &producerTask,
+			TaskRunNames: []string{"pipelinerun-producer"},
+			TaskRuns:     []*v1.TaskRun{makeSucceeded(trs[0])},
+			ResolvedTask: &resources.ResolvedTask{TaskSpec: &task.Spec},
+		}, {
+			PipelineTask: &v1.PipelineTask{
+				Name:     "consumer",
+				TaskRef:  &v1.TaskRef{Name: "task"},
+				RunAfter: []string{"producer"},
+			},
+			TaskRuns:     nil,
+			ResolvedTask: &resources.ResolvedTask{TaskSpec: &task.Spec},
+		}},
+		expected: map[string]bool{
+			"consumer": false,
+		},
+	}} {
+		t.Run(tc.name, func(t *testing.T) {
+			d, err := dagFromState(tc.state)
+			if err != nil {
+				t.Fatalf("Could not get a dag from the TC state %#v: %v", tc.state, err)
+			}
+			facts := PipelineRunFacts{
+				State:           tc.state,
+				TasksGraph:      d,
+				FinalTasksGraph: &dag.Graph{},
+				TimeoutsState: PipelineRunTimeoutsState{
+					Clock: testClock,
+				},
+			}
+			stateMap := tc.state.ToMap()
+			for taskName, wantSkipped := range tc.expected {
+				rpt := stateMap[taskName]
+				if rpt == nil {
+					t.Fatalf("Could not get task %s from the state", taskName)
+				}
+				got := rpt.skipBecauseArtifactReferencesAreMissing(&facts)
+				if got != wantSkipped {
+					t.Errorf("skipBecauseArtifactReferencesAreMissing(%s) = %v, want %v", taskName, got, wantSkipped)
+				}
+			}
+		})
+	}
+}
+
+func TestSkip_MissingArtifactsSkipReason(t *testing.T) {
+	producerTask := v1.PipelineTask{Name: "producer", TaskRef: &v1.TaskRef{Name: "task"}}
+	state := PipelineRunState{{
+		PipelineTask: &producerTask,
+		TaskRunNames: []string{"pipelinerun-producer"},
+		TaskRuns:     []*v1.TaskRun{makeSucceeded(trs[0])},
+		ResolvedTask: &resources.ResolvedTask{TaskSpec: &task.Spec},
+	}, {
+		PipelineTask: &v1.PipelineTask{
+			Name:    "consumer",
+			TaskRef: &v1.TaskRef{Name: "task"},
+			OnError: v1.PipelineTaskContinue,
+			Artifacts: &v1.PipelineTaskArtifacts{
+				Inputs: []v1.PipelineTaskArtifactBinding{{
+					Name: "image",
+					From: "tasks.producer.outputs.image",
+				}},
+			},
+		},
+		TaskRuns:     nil,
+		ResolvedTask: &resources.ResolvedTask{TaskSpec: &task.Spec},
+	}}
+
+	d, err := dagFromState(state)
+	if err != nil {
+		t.Fatalf("Could not get a dag from state: %v", err)
+	}
+	facts := PipelineRunFacts{
+		State:           state,
+		TasksGraph:      d,
+		FinalTasksGraph: &dag.Graph{},
+		TimeoutsState: PipelineRunTimeoutsState{
+			Clock: testClock,
+		},
+	}
+	consumer := state.ToMap()["consumer"]
+	skipStatus := consumer.Skip(&facts)
+	if !skipStatus.IsSkipped {
+		t.Fatal("expected consumer to be skipped")
+	}
+	if skipStatus.SkippingReason != v1.MissingArtifactsSkip {
+		t.Errorf("expected SkippingReason %q, got %q", v1.MissingArtifactsSkip, skipStatus.SkippingReason)
+	}
+}
