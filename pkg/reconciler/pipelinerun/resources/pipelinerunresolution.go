@@ -54,6 +54,19 @@ func (e *MissingResultFromCompletedTaskError) Error() string {
 		e.Task, e.Result, e.Target)
 }
 
+// MissingArtifactFromCompletedTaskError indicates a task completed successfully
+// but did not emit an artifact that a downstream task references.
+type MissingArtifactFromCompletedTaskError struct {
+	Task     string
+	Artifact string
+	Target   string
+}
+
+func (e *MissingArtifactFromCompletedTaskError) Error() string {
+	return fmt.Sprintf("task %q completed successfully but did not emit the artifact %q, which is referenced by task %q",
+		e.Task, e.Artifact, e.Target)
+}
+
 const (
 	// ReasonConditionCheckFailed indicates that the reason for the failure status is that the
 	// condition check associated to the pipeline task evaluated to false
@@ -475,6 +488,8 @@ func (t *ResolvedPipelineTask) skip(facts *PipelineRunFacts) TaskSkipStatus {
 		skippingReason = v1.ParentTasksSkip
 	case t.skipBecauseResultReferencesAreMissing(facts):
 		skippingReason = v1.MissingResultsSkip
+	case t.skipBecauseArtifactReferencesAreMissing(facts):
+		skippingReason = v1.MissingArtifactsSkip
 	case t.skipBecausePipelineRunPipelineTimeoutReached(facts):
 		skippingReason = v1.PipelineTimedOutSkip
 	case t.skipBecausePipelineRunTasksTimeoutReached(facts):
@@ -560,6 +575,30 @@ func (t *ResolvedPipelineTask) skipBecauseResultReferencesAreMissing(facts *Pipe
 	return false
 }
 
+// skipBecauseArtifactReferencesAreMissing checks if the task references artifacts that cannot be resolved, which is a
+// reason for skipping the task
+func (t *ResolvedPipelineTask) skipBecauseArtifactReferencesAreMissing(facts *PipelineRunFacts) bool {
+	if t.checkParentsDone(facts) && t.hasArtifactReferences() {
+		err := CheckMissingArtifactReferences(facts.State, t)
+		if err != nil {
+			for _, binding := range t.PipelineTask.Artifacts.Inputs {
+				parts := strings.Split(binding.From, ".")
+				if len(parts) == 4 && parts[0] == v1.PipelineTasks {
+					rpt := facts.State.ToMap()[parts[1]]
+					if rpt != nil {
+						if t.PipelineTask.OnError == v1.PipelineTaskContinue ||
+							t.IsFinalTask(facts) ||
+							rpt.Skip(facts).SkippingReason == v1.WhenExpressionsSkip {
+							return true
+						}
+					}
+				}
+			}
+		}
+	}
+	return false
+}
+
 // skipBecausePipelineRunPipelineTimeoutReached returns true if the task shouldn't be launched because the elapsed time since
 // the PipelineRun started is greater than the PipelineRun's pipeline timeout
 func (t *ResolvedPipelineTask) skipBecausePipelineRunPipelineTimeoutReached(facts *PipelineRunFacts) bool {
@@ -628,6 +667,8 @@ func (t *ResolvedPipelineTask) IsFinallySkipped(facts *PipelineRunFacts) TaskSki
 		switch {
 		case t.skipBecauseResultReferencesAreMissing(facts):
 			skippingReason = v1.MissingResultsSkip
+		case t.skipBecauseArtifactReferencesAreMissing(facts):
+			skippingReason = v1.MissingArtifactsSkip
 		case t.skipBecauseWhenExpressionsEvaluatedToFalse(facts):
 			skippingReason = v1.WhenExpressionsSkip
 		case t.skipBecausePipelineRunPipelineTimeoutReached(facts):
@@ -1071,6 +1112,10 @@ func (t *ResolvedPipelineTask) hasResultReferences() bool {
 	return false
 }
 
+func (t *ResolvedPipelineTask) hasArtifactReferences() bool {
+	return t.PipelineTask.Artifacts != nil && len(t.PipelineTask.Artifacts.Inputs) > 0
+}
+
 func isCustomRunCancelledByPipelineRunTimeout(cr *v1beta1.CustomRun) bool {
 	return cr.Spec.StatusMessage == v1beta1.CustomRunCancelledByPipelineTimeoutMsg
 }
@@ -1116,6 +1161,60 @@ func CheckMissingResultReferences(pipelineRunState PipelineRunState, target *Res
 				}
 				return err
 			}
+		}
+	}
+	return nil
+}
+
+// CheckMissingArtifactReferences returns an error if the target task references artifacts
+// from upstream tasks that are missing. Returns a MissingArtifactFromCompletedTaskError
+// when the upstream task succeeded but did not emit the referenced artifact.
+func CheckMissingArtifactReferences(pipelineRunState PipelineRunState, target *ResolvedPipelineTask) error {
+	if target.PipelineTask.Artifacts == nil {
+		return nil
+	}
+	taskArtifacts := pipelineRunState.GetTaskRunsArtifacts()
+	for _, binding := range target.PipelineTask.Artifacts.Inputs {
+		parts := strings.Split(binding.From, ".")
+		if len(parts) != 4 || parts[0] != v1.PipelineTasks || parts[2] != v1.PipelineTaskOutputs {
+			continue
+		}
+		taskName := parts[1]
+		artifactName := parts[3]
+
+		referencedPipelineTask, ok := pipelineRunState.ToMap()[taskName]
+		if !ok {
+			return fmt.Errorf("artifact reference error: could not find task %q in internal pipelineRunState", taskName)
+		}
+
+		arts, hasArts := taskArtifacts[taskName]
+		if !hasArts || arts == nil {
+			if referencedPipelineTask.isSuccessful() {
+				return &MissingArtifactFromCompletedTaskError{
+					Task:     taskName,
+					Artifact: artifactName,
+					Target:   target.PipelineTask.Name,
+				}
+			}
+			return fmt.Errorf("artifact reference error: task %q has no artifacts", taskName)
+		}
+
+		found := false
+		for _, output := range arts.Outputs {
+			if output.Name == artifactName {
+				found = true
+				break
+			}
+		}
+		if !found {
+			if referencedPipelineTask.isSuccessful() {
+				return &MissingArtifactFromCompletedTaskError{
+					Task:     taskName,
+					Artifact: artifactName,
+					Target:   target.PipelineTask.Name,
+				}
+			}
+			return fmt.Errorf("artifact %q not found in task %q outputs", artifactName, taskName)
 		}
 	}
 	return nil
