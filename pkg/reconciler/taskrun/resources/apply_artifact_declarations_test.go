@@ -107,6 +107,40 @@ func TestApplyArtifactDeclarationPaths_EmptyResolvedInputs(t *testing.T) {
 	}
 }
 
+func TestApplyArtifactDeclarationPaths_MultiValueInputsJoined(t *testing.T) {
+	spec := &v1.TaskSpec{
+		Artifacts: &v1.ArtifactDeclarations{
+			Inputs: []v1.ArtifactDeclaration{
+				{Name: "image"},
+			},
+		},
+		Steps: []v1.Step{{
+			Name:  "show",
+			Image: "alpine",
+			Script: `
+echo "URI: $(inputs.image.uri)"
+echo "Digest: $(inputs.image.digest)"
+`,
+		}},
+	}
+
+	// a matrixed producer resolves to several entries with the same name,
+	// one per value, in numbered subdirectories of the input path
+	resolvedJSON := `[
+{"name":"image","uri":"registry:5000/app@sha256:1111","path":"/tekton/artifacts/inputs/image/0","digest":{"sha256":"1111"}},
+{"name":"image","uri":"registry:5000/app@sha256:2222","path":"/tekton/artifacts/inputs/image/1","digest":{"sha256":"2222"}}
+]`
+	got := resources.ApplyArtifactDeclarationPaths(spec, resolvedJSON)
+
+	expectedScript := `
+echo "URI: registry:5000/app@sha256:1111 registry:5000/app@sha256:2222"
+echo "Digest: sha256:1111 sha256:2222"
+`
+	if got.Steps[0].Script != expectedScript {
+		t.Errorf("script mismatch:\ngot:  %q\nwant: %q", got.Steps[0].Script, expectedScript)
+	}
+}
+
 func TestApplyArtifactDeclarationPaths_NoArtifacts(t *testing.T) {
 	spec := &v1.TaskSpec{
 		Steps: []v1.Step{{

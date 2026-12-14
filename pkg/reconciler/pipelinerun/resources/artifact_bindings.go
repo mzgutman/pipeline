@@ -19,6 +19,7 @@ package resources
 import (
 	"fmt"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"github.com/tektoncd/pipeline/pkg/apis/pipeline"
@@ -30,11 +31,14 @@ import (
 // from the pipeline reconciler to the pod builder.
 const ArtifactInputsAnnotation = "tekton.dev/artifact-inputs"
 
-// resolveArtifactBinding resolves a "from" reference to an ArtifactValue.
+// resolveArtifactBinding resolves a "from" reference to all of its ArtifactValues.
+// A matrixed producer (or a PipelineRun-provided input) may carry several values
+// for one artifact name; all of them are returned so the consumer receives the
+// complete set rather than only the first value.
 // Supported formats:
 //   - "tasks.<taskName>.outputs.<artifactName>" — from a completed TaskRun
 //   - "artifacts.inputs.<name>" — from PipelineRun-provided inputs
-func resolveArtifactBinding(from string, taskArtifacts map[string]*v1.Artifacts, pipelineRunInputs []v1.Artifact) (*v1.ArtifactValue, error) {
+func resolveArtifactBinding(from string, taskArtifacts map[string]*v1.Artifacts, pipelineRunInputs []v1.Artifact) ([]v1.ArtifactValue, error) {
 	parts := strings.Split(from, ".")
 
 	if len(parts) == 3 && parts[0] == "artifacts" && parts[1] == "inputs" {
@@ -44,7 +48,7 @@ func resolveArtifactBinding(from string, taskArtifacts map[string]*v1.Artifacts,
 				if len(a.Values) == 0 {
 					return nil, fmt.Errorf("pipeline artifact input %q has no values", inputName)
 				}
-				return &a.Values[0], nil
+				return a.Values, nil
 			}
 		}
 		return nil, fmt.Errorf("pipeline artifact input %q not found in PipelineRun inputs", inputName)
@@ -67,7 +71,7 @@ func resolveArtifactBinding(from string, taskArtifacts map[string]*v1.Artifacts,
 			if len(a.Values) == 0 {
 				return nil, fmt.Errorf("artifact %q from task %q has no values", artifactName, taskName)
 			}
-			return &a.Values[0], nil
+			return a.Values, nil
 		}
 	}
 
@@ -85,28 +89,39 @@ func ResolveArtifactInputsForTask(pt *v1.PipelineTask, taskArtifacts map[string]
 
 	var inputs []entrypoint.ArtifactInput
 	for _, binding := range pt.Artifacts.Inputs {
-		artifactValue, err := resolveArtifactBinding(binding.From, taskArtifacts, pipelineRunInputs)
+		artifactValues, err := resolveArtifactBinding(binding.From, taskArtifacts, pipelineRunInputs)
 		if err != nil {
 			return nil, fmt.Errorf("resolving artifact input %q: %w", binding.Name, err)
 		}
-		input := entrypoint.ArtifactInput{
-			Name: binding.Name,
-			URI:  artifactValue.Uri,
-			Path: filepath.Join(pipeline.ArtifactsDir, "inputs", binding.Name),
-		}
-		if len(artifactValue.Digest) > 0 {
-			input.Digest = make(map[string]string, len(artifactValue.Digest))
-			for algo, hash := range artifactValue.Digest {
-				input.Digest[string(algo)] = hash
+		basePath := filepath.Join(pipeline.ArtifactsDir, "inputs", binding.Name)
+		for i, value := range artifactValues {
+			input := entrypoint.ArtifactInput{
+				Name: binding.Name,
+				URI:  value.Uri,
+				Path: basePath,
 			}
+			if len(artifactValues) > 1 {
+				// Matrix fan-out (or multiple provided values): each value is
+				// fetched into its own numbered subdirectory of the input
+				// path, so all values are materialized in the consumer's pod.
+				// The $(inputs.<name>.path) substitution still resolves to
+				// the base path, the parent of these subdirectories.
+				input.Path = filepath.Join(basePath, strconv.Itoa(i))
+			}
+			if len(value.Digest) > 0 {
+				input.Digest = make(map[string]string, len(value.Digest))
+				for algo, hash := range value.Digest {
+					input.Digest[string(algo)] = hash
+				}
+			}
+			if value.Inline != "" {
+				input.Inline = value.Inline
+			}
+			if value.Ref == nil && value.Inline == "" {
+				input.Reference = true
+			}
+			inputs = append(inputs, input)
 		}
-		if artifactValue.Inline != "" {
-			input.Inline = artifactValue.Inline
-		}
-		if artifactValue.Ref == nil && artifactValue.Inline == "" {
-			input.Reference = true
-		}
-		inputs = append(inputs, input)
 	}
 
 	return inputs, nil

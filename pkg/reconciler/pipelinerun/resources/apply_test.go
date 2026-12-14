@@ -5415,6 +5415,158 @@ func TestPropagateArtifacts(t *testing.T) {
 					},
 				},
 			},
+		}, {
+			name: "propagate matrix artifacts outputs uri and digest joined",
+			resolvedTask: &resources.ResolvedPipelineTask{
+				ResolvedTask: &taskresources.ResolvedTask{
+					TaskSpec: &v1.TaskSpec{
+						Steps: []v1.Step{
+							{
+								Name:    "use-uri-and-digest",
+								Command: []string{"cosign", "verify", "$(tasks.pt1.outputs.image.uri)"},
+								Args:    []string{"--expected-digest", "$(tasks.pt1.outputs.image.digest)"},
+							},
+						},
+					},
+				},
+			},
+			runStates: resources.PipelineRunState{
+				{
+					PipelineTask: &v1.PipelineTask{
+						Name: "pt1",
+					},
+					TaskRuns: []*v1.TaskRun{
+						{
+							Status: v1.TaskRunStatus{
+								Status: duckv1.Status{
+									Conditions: duckv1.Conditions{
+										{
+											Type:   apis.ConditionSucceeded,
+											Status: corev1.ConditionTrue,
+										},
+									},
+								},
+								TaskRunStatusFields: v1.TaskRunStatusFields{
+									Artifacts: &v1.Artifacts{
+										Outputs: []v1.Artifact{{Name: "image", Values: []v1.ArtifactValue{
+											{Digest: map[v1.Algorithm]string{"sha256": "b35cacccfdb1e24dc497d15d553891345fd155713ffe647c281c583269eaaae0"}, Uri: "registry.example.com/myapp@sha256:b35caccc"},
+											{Digest: map[v1.Algorithm]string{"sha256": "95588b8f34c31eb7d62c92aaa4e6506639b06ef2"}, Uri: "registry.example.com/myapp@sha256:95588b8f"},
+										}}},
+									},
+								},
+							},
+						},
+					},
+				},
+			},
+			expectedResolvedTask: &resources.ResolvedPipelineTask{
+				ResolvedTask: &taskresources.ResolvedTask{
+					TaskSpec: &v1.TaskSpec{
+						Steps: []v1.Step{
+							{
+								Name:    "use-uri-and-digest",
+								Command: []string{"cosign", "verify", "registry.example.com/myapp@sha256:b35caccc registry.example.com/myapp@sha256:95588b8f"},
+								Args:    []string{"--expected-digest", "sha256:b35cacccfdb1e24dc497d15d553891345fd155713ffe647c281c583269eaaae0 sha256:95588b8f34c31eb7d62c92aaa4e6506639b06ef2"},
+							},
+						},
+					},
+				},
+			},
+		}, {
+			name: "propagate matrix pipeline run artifact inputs joined",
+			resolvedTask: &resources.ResolvedPipelineTask{
+				ResolvedTask: &taskresources.ResolvedTask{
+					TaskSpec: &v1.TaskSpec{
+						Steps: []v1.Step{
+							{
+								Name:    "use-pipeline-input",
+								Command: []string{"cosign", "verify", "$(artifacts.inputs.source.uri)"},
+								Args:    []string{"--expected-digest", "$(artifacts.inputs.source.digest)"},
+							},
+						},
+					},
+				},
+			},
+			runStates: resources.PipelineRunState{},
+			pipelineRunInputs: []v1.Artifact{
+				{
+					Name: "source",
+					Values: []v1.ArtifactValue{
+						{Uri: "registry.example.com/src@sha256:aabbccdd", Digest: map[v1.Algorithm]string{"sha256": "aabbccdd"}},
+						{Uri: "registry.example.com/src@sha256:eeff0011", Digest: map[v1.Algorithm]string{"sha256": "eeff0011"}},
+					},
+				},
+			},
+			expectedResolvedTask: &resources.ResolvedPipelineTask{
+				ResolvedTask: &taskresources.ResolvedTask{
+					TaskSpec: &v1.TaskSpec{
+						Steps: []v1.Step{
+							{
+								Name:    "use-pipeline-input",
+								Command: []string{"cosign", "verify", "registry.example.com/src@sha256:aabbccdd registry.example.com/src@sha256:eeff0011"},
+								Args:    []string{"--expected-digest", "sha256:aabbccdd sha256:eeff0011"},
+							},
+						},
+					},
+				},
+			},
+		}, {
+			name: "propagate artifacts outputs omitting values without uri or digest",
+			resolvedTask: &resources.ResolvedPipelineTask{
+				ResolvedTask: &taskresources.ResolvedTask{
+					TaskSpec: &v1.TaskSpec{
+						Steps: []v1.Step{
+							{
+								Name:    "use-uri-and-digest",
+								Command: []string{"cosign", "verify", "$(tasks.pt1.outputs.image.uri)"},
+								Args:    []string{"--expected-digest", "$(tasks.pt1.outputs.image.digest)"},
+							},
+						},
+					},
+				},
+			},
+			runStates: resources.PipelineRunState{
+				{
+					PipelineTask: &v1.PipelineTask{
+						Name: "pt1",
+					},
+					TaskRuns: []*v1.TaskRun{
+						{
+							Status: v1.TaskRunStatus{
+								Status: duckv1.Status{
+									Conditions: duckv1.Conditions{
+										{
+											Type:   apis.ConditionSucceeded,
+											Status: corev1.ConditionTrue,
+										},
+									},
+								},
+								TaskRunStatusFields: v1.TaskRunStatusFields{
+									Artifacts: &v1.Artifacts{
+										Outputs: []v1.Artifact{{Name: "image", Values: []v1.ArtifactValue{
+											{Digest: map[v1.Algorithm]string{"sha256": "b35cacccfdb1e24dc497d15d553891345fd155713ffe647c281c583269eaaae0"}, Uri: "registry.example.com/myapp@sha256:b35caccc"},
+											{Inline: "aW5saW5lIGRhdGE="},
+										}}},
+									},
+								},
+							},
+						},
+					},
+				},
+			},
+			expectedResolvedTask: &resources.ResolvedPipelineTask{
+				ResolvedTask: &taskresources.ResolvedTask{
+					TaskSpec: &v1.TaskSpec{
+						Steps: []v1.Step{
+							{
+								Name:    "use-uri-and-digest",
+								Command: []string{"cosign", "verify", "registry.example.com/myapp@sha256:b35caccc"},
+								Args:    []string{"--expected-digest", "sha256:b35cacccfdb1e24dc497d15d553891345fd155713ffe647c281c583269eaaae0"},
+							},
+						},
+					},
+				},
+			},
 		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {

@@ -19,6 +19,7 @@ package resources
 import (
 	"testing"
 
+	"github.com/google/go-cmp/cmp"
 	v1 "github.com/tektoncd/pipeline/pkg/apis/pipeline/v1"
 )
 
@@ -28,7 +29,7 @@ func TestResolveArtifactBinding(t *testing.T) {
 		from              string
 		artifacts         map[string]*v1.Artifacts
 		pipelineRunInputs []v1.Artifact
-		wantURI           string
+		wantURIs          []string
 		wantErr           bool
 	}{
 		{
@@ -47,7 +48,29 @@ func TestResolveArtifactBinding(t *testing.T) {
 				},
 			},
 			pipelineRunInputs: nil,
-			wantURI:           "registry:5000/artifacts/image@sha256:abc123",
+			wantURIs:          []string{"registry:5000/artifacts/image@sha256:abc123"},
+		},
+		{
+			name: "matrix binding returns all values",
+			from: "tasks.build.outputs.image",
+			artifacts: map[string]*v1.Artifacts{
+				"build": {
+					Outputs: []v1.Artifact{
+						{
+							Name: "image",
+							Values: []v1.ArtifactValue{
+								{Uri: "registry:5000/artifacts/image@sha256:abc123", Digest: map[v1.Algorithm]string{"sha256": "abc123"}},
+								{Uri: "registry:5000/artifacts/image@sha256:def456", Digest: map[v1.Algorithm]string{"sha256": "def456"}},
+							},
+						},
+					},
+				},
+			},
+			pipelineRunInputs: nil,
+			wantURIs: []string{
+				"registry:5000/artifacts/image@sha256:abc123",
+				"registry:5000/artifacts/image@sha256:def456",
+			},
 		},
 		{
 			name: "task not found",
@@ -101,7 +124,7 @@ func TestResolveArtifactBinding(t *testing.T) {
 					},
 				},
 			},
-			wantURI: "registry:5000/artifacts/source@sha256:def456",
+			wantURIs: []string{"registry:5000/artifacts/source@sha256:def456"},
 		},
 		{
 			name:              "pipeline input not found",
@@ -128,8 +151,15 @@ func TestResolveArtifactBinding(t *testing.T) {
 			if (err != nil) != tt.wantErr {
 				t.Fatalf("ResolveArtifactBinding() error = %v, wantErr %v", err, tt.wantErr)
 			}
-			if !tt.wantErr && got.Uri != tt.wantURI {
-				t.Errorf("ResolveArtifactBinding() Uri = %q, want %q", got.Uri, tt.wantURI)
+			if tt.wantErr {
+				return
+			}
+			gotURIs := make([]string, 0, len(got))
+			for _, v := range got {
+				gotURIs = append(gotURIs, v.Uri)
+			}
+			if d := cmp.Diff(tt.wantURIs, gotURIs); d != "" {
+				t.Errorf("ResolveArtifactBinding() URIs mismatch: %s", d)
 			}
 		})
 	}
