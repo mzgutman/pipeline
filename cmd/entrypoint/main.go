@@ -24,7 +24,6 @@ import (
 	"log"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
@@ -187,14 +186,19 @@ func main() {
 		e.ArtifactOutputs = ao
 	}
 	if len(e.ArtifactInputs) > 0 || len(e.ArtifactOutputs) > 0 {
+		var keychain authn.Keychain = authn.DefaultKeychain
 		if *artifactDockerConfig != "" {
-			os.Setenv("DOCKER_CONFIG", filepath.Dir(*artifactDockerConfig))
+			artifactKeychain, err := entrypoint.NewKeychainFromDockerConfig(*artifactDockerConfig)
+			if err != nil {
+				log.Fatalf("Error loading artifact docker config: %v", err)
+			}
+			keychain = authn.NewMultiKeychain(artifactKeychain, authn.DefaultKeychain)
 		}
 
 		registry := artifactstorage.NewRegistry()
 		ociProvider := ocibackend.NewOCIProvider("",
 			ocibackend.WithInsecure(*artifactInsecure),
-			ocibackend.WithRemoteOptions(remote.WithAuthFromKeychain(authn.DefaultKeychain)),
+			ocibackend.WithRemoteOptions(remote.WithAuthFromKeychain(keychain)),
 		)
 		if err := registry.Register(ociProvider); err != nil {
 			log.Fatalf("Error registering OCI artifact provider: %v", err)
