@@ -2438,15 +2438,13 @@ func (c *Reconciler) attachArtifactReferrers(ctx context.Context, pr *v1.Pipelin
 }
 
 // resolveArtifactAuth builds credentials for OCI registry access.
-// If oci.credentialsSecret is configured, it reads that secret from the system
-// namespace. Otherwise it falls back to the ServiceAccount's imagePullSecrets
-// from the PipelineRun namespace.
+// It first tries the well-known secret (config.ArtifactRegistryCredentialsSecret)
+// from the system namespace. If that secret does not exist, it falls back to the
+// ServiceAccount's imagePullSecrets from the PipelineRun namespace.
 func (c *Reconciler) resolveArtifactAuth(ctx context.Context, pr *v1.PipelineRun, storageCfg *config.ArtifactStorage) ([]ociremote.Option, error) {
-	if storageCfg.OCICredentialsSecret != "" {
-		secret, err := c.KubeClientSet.CoreV1().Secrets(system.Namespace()).Get(ctx, storageCfg.OCICredentialsSecret, metav1.GetOptions{})
-		if err != nil {
-			return nil, fmt.Errorf("reading artifact credentials secret %s/%s: %w", system.Namespace(), storageCfg.OCICredentialsSecret, err)
-		}
+	secretName := config.ArtifactRegistryCredentialsSecret
+	secret, err := c.KubeClientSet.CoreV1().Secrets(system.Namespace()).Get(ctx, secretName, metav1.GetOptions{})
+	if err == nil {
 		kc, err := k8skeychain.NewFromPullSecrets(ctx, []corev1.Secret{*secret})
 		if err != nil {
 			return nil, fmt.Errorf("creating keychain from artifact credentials: %w", err)

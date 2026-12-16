@@ -252,6 +252,7 @@ func (b *Builder) Build(ctx context.Context, taskRun *v1.TaskRun, taskSpec v1.Ta
 		artifactCredsSecretName    string
 		artifactCredsSecretKey     string
 		artifactCredsNeedCreate    *corev1.Secret
+		artifactDockerConfigFlag   string
 	)
 	if featureFlags.EnableArtifacts && taskSpec.Artifacts != nil {
 		artifactStorageCfg := config.FromContextOrDefaults(ctx).ArtifactStorage
@@ -277,11 +278,13 @@ func (b *Builder) Build(ctx context.Context, taskRun *v1.TaskRun, taskSpec v1.Ta
 		}
 		artifactArgs := artifactEntrypointArgs(&taskSpec, backend, ociRepository, insecure, inlineThreshold, provenance)
 
-		// Method 2: dedicated oci.credentialsSecret from tekton-pipelines namespace.
-		if artifactStorageCfg != nil && artifactStorageCfg.Enabled && artifactStorageCfg.OCICredentialsSecret != "" {
-			dockerCfgJSON, err := readArtifactCredentials(ctx, b.KubeClient, artifactStorageCfg.OCICredentialsSecret)
+		// Method 2: well-known secret from tekton-pipelines namespace.
+		// If the admin created a secret named ArtifactRegistryCredentialsSecret,
+		// use it. Otherwise fall through to Method 1 (SA-based).
+		if artifactStorageCfg != nil && artifactStorageCfg.Enabled {
+			dockerCfgJSON, err := readArtifactCredentials(ctx, b.KubeClient)
 			if err != nil {
-				log.Printf("warning: failed to read artifact credentials secret: %v", err)
+				log.Printf("info: no dedicated artifact credentials secret found, will try SA-based auth: %v", err)
 			}
 			if len(dockerCfgJSON) > 0 {
 				mirrorName := artifactCredsSecretPrefix + taskRun.Name
@@ -332,7 +335,7 @@ func (b *Builder) Build(ctx context.Context, taskRun *v1.TaskRun, taskSpec v1.Ta
 
 		commonExtraEntrypointArgs = append(commonExtraEntrypointArgs, artifactArgs...)
 		if hasDockerConfig {
-			commonExtraEntrypointArgs = append(commonExtraEntrypointArgs, "-artifact_docker_config", pipeline.ArtifactDockerConfigFile)
+			artifactDockerConfigFlag = pipeline.ArtifactDockerConfigFile
 		}
 	}
 
@@ -417,9 +420,9 @@ func (b *Builder) Build(ctx context.Context, taskRun *v1.TaskRun, taskSpec v1.Ta
 	readyImmediately := isPodReadyImmediately(*featureFlags, taskSpec.Sidecars)
 
 	if alphaAPIEnabled {
-		stepContainers, err = orderContainers(ctx, commonExtraEntrypointArgs, stepContainers, &taskSpec, taskRun.Spec.Debug, !readyImmediately, enableKeepPodOnCancel)
+		stepContainers, err = orderContainers(ctx, commonExtraEntrypointArgs, stepContainers, &taskSpec, taskRun.Spec.Debug, !readyImmediately, enableKeepPodOnCancel, artifactDockerConfigFlag)
 	} else {
-		stepContainers, err = orderContainers(ctx, commonExtraEntrypointArgs, stepContainers, &taskSpec, nil, !readyImmediately, enableKeepPodOnCancel)
+		stepContainers, err = orderContainers(ctx, commonExtraEntrypointArgs, stepContainers, &taskSpec, nil, !readyImmediately, enableKeepPodOnCancel, artifactDockerConfigFlag)
 	}
 	if err != nil {
 		return nil, err
@@ -465,7 +468,8 @@ func (b *Builder) Build(ctx context.Context, taskRun *v1.TaskRun, taskSpec v1.Ta
 		}
 	}
 
-	// Mount artifact credentials Secret volume on all step containers.
+	// Mount artifact credentials Secret volume only on steps that produce
+	// artifact outputs, limiting credential exposure to the minimum scope.
 	if artifactCredsSecretName != "" {
 		credsMount := corev1.VolumeMount{
 			Name:      artifactCredsVolumeName,
@@ -473,7 +477,9 @@ func (b *Builder) Build(ctx context.Context, taskRun *v1.TaskRun, taskSpec v1.Ta
 			ReadOnly:  true,
 		}
 		for i := range stepContainers {
-			stepContainers[i].VolumeMounts = append(stepContainers[i].VolumeMounts, credsMount)
+			if i < len(taskSpec.Steps) && stepNeedsArtifactCreds(taskSpec.Steps[i], &taskSpec) {
+				stepContainers[i].VolumeMounts = append(stepContainers[i].VolumeMounts, credsMount)
+			}
 		}
 	}
 
@@ -971,10 +977,12 @@ func IsNativeSidecarSupport(serverVersion *version.Info) bool {
 	return false
 }
 
-// readArtifactCredentials reads the named secret from the system namespace.
-// The returned data can be passed directly to the entrypoint to authenticate
-// without needing the secret in the TaskRun's namespace.
-func readArtifactCredentials(ctx context.Context, kubeclient kubernetes.Interface, secretName string) ([]byte, error) {
+// readArtifactCredentials reads the well-known artifact registry credentials
+// secret from the system namespace. Only the hardcoded secret name
+// (config.ArtifactRegistryCredentialsSecret) is accepted to prevent the
+// controller from being used to exfiltrate arbitrary secrets.
+func readArtifactCredentials(ctx context.Context, kubeclient kubernetes.Interface) ([]byte, error) {
+	secretName := config.ArtifactRegistryCredentialsSecret
 	src, err := kubeclient.CoreV1().Secrets(system.Namespace()).Get(ctx, secretName, metav1.GetOptions{})
 	if err != nil {
 		return nil, fmt.Errorf("reading artifact credentials secret %s/%s: %w", system.Namespace(), secretName, err)

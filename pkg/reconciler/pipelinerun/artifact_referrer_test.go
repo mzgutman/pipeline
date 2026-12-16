@@ -220,7 +220,7 @@ func TestAttachReferrers_NoBuildOutput(t *testing.T) {
 func TestResolveArtifactAuth_CredentialsSecret(t *testing.T) {
 	secret := &corev1.Secret{
 		ObjectMeta: metav1.ObjectMeta{
-			Name:      "oci-creds",
+			Name:      config.ArtifactRegistryCredentialsSecret,
 			Namespace: system.Namespace(),
 		},
 		Type: corev1.SecretTypeDockerConfigJson,
@@ -242,9 +242,7 @@ func TestResolveArtifactAuth_CredentialsSecret(t *testing.T) {
 		},
 	}
 
-	storageCfg := &config.ArtifactStorage{
-		OCICredentialsSecret: "oci-creds",
-	}
+	storageCfg := &config.ArtifactStorage{}
 
 	opts, err := c.resolveArtifactAuth(context.Background(), pr, storageCfg)
 	if err != nil {
@@ -264,16 +262,14 @@ func TestResolveArtifactAuth_CredentialsSecretNotFound(t *testing.T) {
 		ObjectMeta: metav1.ObjectMeta{Namespace: "test-ns"},
 	}
 
-	storageCfg := &config.ArtifactStorage{
-		OCICredentialsSecret: "nonexistent-secret",
-	}
+	storageCfg := &config.ArtifactStorage{}
 
-	_, err := c.resolveArtifactAuth(context.Background(), pr, storageCfg)
-	if err == nil {
-		t.Fatal("expected error when credentials secret does not exist")
+	opts, err := c.resolveArtifactAuth(context.Background(), pr, storageCfg)
+	if err != nil {
+		t.Fatalf("resolveArtifactAuth() should fall back to SA-based auth, got error: %v", err)
 	}
-	if !strings.Contains(err.Error(), "reading artifact credentials secret") {
-		t.Errorf("expected error about reading secret, got: %v", err)
+	if len(opts) == 0 {
+		t.Fatal("expected at least one remote.Option from SA-based fallback")
 	}
 }
 
@@ -312,9 +308,7 @@ func TestResolveArtifactAuth_FallbackToServiceAccount(t *testing.T) {
 		},
 	}
 
-	storageCfg := &config.ArtifactStorage{
-		OCICredentialsSecret: "",
-	}
+	storageCfg := &config.ArtifactStorage{}
 
 	opts, err := c.resolveArtifactAuth(context.Background(), pr, storageCfg)
 	if err != nil {
@@ -341,9 +335,7 @@ func TestResolveArtifactAuth_FallbackDefaultServiceAccount(t *testing.T) {
 		ObjectMeta: metav1.ObjectMeta{Namespace: "test-ns"},
 	}
 
-	storageCfg := &config.ArtifactStorage{
-		OCICredentialsSecret: "",
-	}
+	storageCfg := &config.ArtifactStorage{}
 
 	opts, err := c.resolveArtifactAuth(context.Background(), pr, storageCfg)
 	if err != nil {

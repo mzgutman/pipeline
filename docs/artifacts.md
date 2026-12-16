@@ -15,6 +15,9 @@ weight: 201
   - [Level 1: PipelineRun Annotations (highest priority)](#level-1-pipelinerun-annotations-highest-priority)
   - [Annotation Reference](#annotation-reference)
   - [Validation](#validation)
+- [Artifact Registry Credentials](#artifact-registry-credentials)
+  - [Method 1: Dedicated Secret (recommended)](#method-1-dedicated-secret-recommended)
+  - [Method 2: ServiceAccount ImagePullSecrets (fallback)](#method-2-serviceaccount-imagepullsecrets-fallback)
 - [Artifact Provenance Data](#artifact-provenance-data)
   - [Passing Artifacts between Steps](#passing-artifacts-between-steps)
   - [Passing Artifacts between Tasks](#passing-artifacts-between-tasks)
@@ -54,7 +57,6 @@ data:
   oci-repository: "registry.example.com/tekton-artifacts"
   inline-threshold: "512"
   insecure: "false"
-  oci.credentialsSecret: "registry-creds"
   oci.attachReferrers: "true"
   oci.tagPattern: "{{namespace}}.{{taskrun}}.{{artifact}}"
   oci.groupByPipelineRun: "false"
@@ -142,6 +144,33 @@ Invalid configurations are rejected at admission time (when you create the resou
 - Setting `oci-repository` without `enabled: true` is rejected
 - Invalid boolean or integer annotation values are rejected
 - The error message includes the full field path (e.g. `spec.pipelineSpec.tasks[0].taskSpec.artifacts`)
+
+## Artifact Registry Credentials
+
+When artifact storage is enabled with the `oci` backend, the controller needs credentials to push and pull artifacts from the OCI registry. Credentials are resolved using a two-method fallback chain:
+
+### Method 1: Dedicated Secret (recommended)
+
+Create a Kubernetes Secret named `tekton-artifact-registry-credentials` in the Tekton Pipelines installation namespace (typically `tekton-pipelines`). This secret is used exclusively for artifact operations and is independent of any user-level credentials.
+
+```yaml
+apiVersion: v1
+kind: Secret
+metadata:
+  name: tekton-artifact-registry-credentials
+  namespace: tekton-pipelines
+type: kubernetes.io/dockerconfigjson
+data:
+  .dockerconfigjson: <base64-encoded docker config JSON>
+```
+
+The secret name `tekton-artifact-registry-credentials` is hardcoded and cannot be changed. Only a cluster administrator with access to the Tekton installation namespace can create or modify this secret.
+
+When this secret exists, its credentials are mounted into task pods at `/tekton/artifacts/.docker/config.json` and used by the entrypoint to authenticate with the artifact registry. The entrypoint loads these credentials as a dedicated keychain and combines them with the default keychain using a multi-keychain approach, so artifact credentials do not interfere with user-provided credentials for other registries.
+
+### Method 2: ServiceAccount ImagePullSecrets (fallback)
+
+If the `tekton-artifact-registry-credentials` secret does not exist, the controller falls back to resolving credentials from the ServiceAccount's `imagePullSecrets` associated with the PipelineRun or TaskRun. This method requires no additional configuration beyond the standard Kubernetes ServiceAccount setup.
 
 ## Artifact Provenance Data
 Artifacts fall into two categories:

@@ -4134,7 +4134,7 @@ func TestReadArtifactCredentials_DockerConfigJSON(t *testing.T) {
 	kubeclient := fakek8s.NewSimpleClientset(
 		&corev1.Secret{
 			ObjectMeta: metav1.ObjectMeta{
-				Name:      "artifact-creds",
+				Name:      config.ArtifactRegistryCredentialsSecret,
 				Namespace: system.Namespace(),
 			},
 			Type: corev1.SecretTypeDockerConfigJson,
@@ -4144,7 +4144,7 @@ func TestReadArtifactCredentials_DockerConfigJSON(t *testing.T) {
 		},
 	)
 
-	got, err := readArtifactCredentials(t.Context(), kubeclient, "artifact-creds")
+	got, err := readArtifactCredentials(t.Context(), kubeclient)
 	if err != nil {
 		t.Fatalf("readArtifactCredentials: %v", err)
 	}
@@ -4158,7 +4158,7 @@ func TestReadArtifactCredentials_LegacyDockerCfg(t *testing.T) {
 	kubeclient := fakek8s.NewSimpleClientset(
 		&corev1.Secret{
 			ObjectMeta: metav1.ObjectMeta{
-				Name:      "artifact-creds",
+				Name:      config.ArtifactRegistryCredentialsSecret,
 				Namespace: system.Namespace(),
 			},
 			Type: corev1.SecretTypeDockercfg,
@@ -4168,7 +4168,7 @@ func TestReadArtifactCredentials_LegacyDockerCfg(t *testing.T) {
 		},
 	)
 
-	got, err := readArtifactCredentials(t.Context(), kubeclient, "artifact-creds")
+	got, err := readArtifactCredentials(t.Context(), kubeclient)
 	if err != nil {
 		t.Fatalf("readArtifactCredentials: %v", err)
 	}
@@ -4180,7 +4180,7 @@ func TestReadArtifactCredentials_LegacyDockerCfg(t *testing.T) {
 func TestReadArtifactCredentials_SecretNotFound(t *testing.T) {
 	kubeclient := fakek8s.NewSimpleClientset()
 
-	_, err := readArtifactCredentials(t.Context(), kubeclient, "nonexistent")
+	_, err := readArtifactCredentials(t.Context(), kubeclient)
 	if err == nil {
 		t.Error("expected error for missing secret")
 	}
@@ -4190,7 +4190,7 @@ func TestReadArtifactCredentials_EmptyData(t *testing.T) {
 	kubeclient := fakek8s.NewSimpleClientset(
 		&corev1.Secret{
 			ObjectMeta: metav1.ObjectMeta{
-				Name:      "artifact-creds",
+				Name:      config.ArtifactRegistryCredentialsSecret,
 				Namespace: system.Namespace(),
 			},
 			Type: corev1.SecretTypeOpaque,
@@ -4198,7 +4198,7 @@ func TestReadArtifactCredentials_EmptyData(t *testing.T) {
 		},
 	)
 
-	_, err := readArtifactCredentials(t.Context(), kubeclient, "artifact-creds")
+	_, err := readArtifactCredentials(t.Context(), kubeclient)
 	if err == nil {
 		t.Error("expected error for secret with no docker config data")
 	}
@@ -4210,7 +4210,7 @@ func TestPodBuild_ArtifactDockerConfig(t *testing.T) {
 		&corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Name: "default", Namespace: "default"}},
 		&corev1.Secret{
 			ObjectMeta: metav1.ObjectMeta{
-				Name:      "oci-creds",
+				Name:      config.ArtifactRegistryCredentialsSecret,
 				Namespace: system.Namespace(),
 			},
 			Type: corev1.SecretTypeDockerConfigJson,
@@ -4233,9 +4233,8 @@ func TestPodBuild_ArtifactDockerConfig(t *testing.T) {
 	store.OnConfigChanged(&corev1.ConfigMap{
 		ObjectMeta: metav1.ObjectMeta{Name: config.GetArtifactStorageConfigName(), Namespace: system.Namespace()},
 		Data: map[string]string{
-			"enabled":               "true",
-			"oci-repository":        "quay.io/test/artifacts",
-			"oci.credentialsSecret": "oci-creds",
+			"enabled":        "true",
+			"oci-repository": "quay.io/test/artifacts",
 		},
 	})
 
@@ -4329,6 +4328,218 @@ func TestPodBuild_ArtifactDockerConfig(t *testing.T) {
 	}
 }
 
+func TestPodBuild_ArtifactCredsOnlyOnOutputSteps(t *testing.T) {
+	dockerCfg := []byte(`{"auths":{"quay.io":{"auth":"dXNlcjpwYXNz"}}}`)
+	kubeclient := fakek8s.NewSimpleClientset(
+		&corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Name: "default", Namespace: "default"}},
+		&corev1.Secret{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      config.ArtifactRegistryCredentialsSecret,
+				Namespace: system.Namespace(),
+			},
+			Type: corev1.SecretTypeDockerConfigJson,
+			Data: map[string][]byte{
+				corev1.DockerConfigJsonKey: dockerCfg,
+			},
+		},
+	)
+
+	store := config.NewStore(logtesting.TestLogger(t))
+	store.OnConfigChanged(&corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{Name: config.GetFeatureFlagsConfigName(), Namespace: system.Namespace()},
+		Data: map[string]string{
+			"enable-artifacts": "true",
+		},
+	})
+	store.OnConfigChanged(&corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{Name: config.GetDefaultsConfigName(), Namespace: system.Namespace()},
+	})
+	store.OnConfigChanged(&corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{Name: config.GetArtifactStorageConfigName(), Namespace: system.Namespace()},
+		Data: map[string]string{
+			"enabled":        "true",
+			"oci-repository": "quay.io/test/artifacts",
+		},
+	})
+
+	names.TestingSeed()
+	tr := &v1.TaskRun{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:        "test-taskrun",
+			Namespace:   "default",
+			Annotations: map[string]string{ReleaseAnnotation: fakeVersion},
+		},
+	}
+	ts := v1.TaskSpec{
+		Steps: []v1.Step{
+			{
+				Name:    "build",
+				Image:   "golang",
+				Command: []string{"go", "build"},
+			},
+			{
+				Name:    "push-artifact",
+				Image:   "bash",
+				Command: []string{"echo", "artifact"},
+				Artifacts: &v1.StepArtifacts{
+					Outputs: []v1.ArtifactDeclaration{
+						{Name: "image", Type: v1.ArtifactTypeContent},
+					},
+				},
+			},
+			{
+				Name:    "notify",
+				Image:   "bash",
+				Command: []string{"echo", "done"},
+			},
+		},
+		Artifacts: &v1.ArtifactDeclarations{
+			Outputs: []v1.ArtifactDeclaration{
+				{Name: "image", Type: v1.ArtifactTypeContent},
+			},
+		},
+	}
+
+	builder := Builder{
+		Images:          images,
+		KubeClient:      kubeclient,
+		EntrypointCache: fakeCache{},
+	}
+	got, err := builder.Build(store.ToContext(t.Context()), tr, ts)
+	if err != nil {
+		t.Fatalf("builder.Build: %v", err)
+	}
+
+	for _, c := range got.Spec.Containers {
+		if !strings.HasPrefix(c.Name, "step-") {
+			continue
+		}
+		hasCredsMount := false
+		for _, vm := range c.VolumeMounts {
+			if vm.Name == artifactCredsVolumeName {
+				hasCredsMount = true
+			}
+		}
+		hasDockerConfigArg := false
+		for _, arg := range c.Args {
+			if arg == "-artifact_docker_config" {
+				hasDockerConfigArg = true
+			}
+		}
+		switch c.Name {
+		case "step-push-artifact":
+			if !hasCredsMount {
+				t.Errorf("step %s should have artifact creds volume mount", c.Name)
+			}
+			if !hasDockerConfigArg {
+				t.Errorf("step %s should have -artifact_docker_config arg", c.Name)
+			}
+		case "step-build", "step-notify":
+			if hasCredsMount {
+				t.Errorf("step %s should NOT have artifact creds volume mount", c.Name)
+			}
+			if hasDockerConfigArg {
+				t.Errorf("step %s should NOT have -artifact_docker_config arg", c.Name)
+			}
+		}
+	}
+}
+
+func TestPodBuild_ArtifactCredsOnlyOnScriptReferencingOutputPath(t *testing.T) {
+	dockerCfg := []byte(`{"auths":{"quay.io":{"auth":"dXNlcjpwYXNz"}}}`)
+	kubeclient := fakek8s.NewSimpleClientset(
+		&corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Name: "default", Namespace: "default"}},
+		&corev1.Secret{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      config.ArtifactRegistryCredentialsSecret,
+				Namespace: system.Namespace(),
+			},
+			Type: corev1.SecretTypeDockerConfigJson,
+			Data: map[string][]byte{
+				corev1.DockerConfigJsonKey: dockerCfg,
+			},
+		},
+	)
+
+	store := config.NewStore(logtesting.TestLogger(t))
+	store.OnConfigChanged(&corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{Name: config.GetFeatureFlagsConfigName(), Namespace: system.Namespace()},
+		Data:       map[string]string{"enable-artifacts": "true"},
+	})
+	store.OnConfigChanged(&corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{Name: config.GetDefaultsConfigName(), Namespace: system.Namespace()},
+	})
+	store.OnConfigChanged(&corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{Name: config.GetArtifactStorageConfigName(), Namespace: system.Namespace()},
+		Data:       map[string]string{"enabled": "true", "oci-repository": "quay.io/test/artifacts"},
+	})
+
+	names.TestingSeed()
+	tr := &v1.TaskRun{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:        "test-taskrun",
+			Namespace:   "default",
+			Annotations: map[string]string{ReleaseAnnotation: fakeVersion},
+		},
+	}
+	ts := v1.TaskSpec{
+		Steps: []v1.Step{
+			{
+				Name:    "prepare",
+				Image:   "bash",
+				Command: []string{"echo", "setup"},
+			},
+			{
+				Name:   "write",
+				Image:  "bash",
+				Script: "echo hello > /tekton/artifacts/outputs/data/message.txt",
+			},
+			{
+				Name:    "cleanup",
+				Image:   "bash",
+				Command: []string{"echo", "done"},
+			},
+		},
+		Artifacts: &v1.ArtifactDeclarations{
+			Outputs: []v1.ArtifactDeclaration{
+				{Name: "data", Type: v1.ArtifactTypeContent},
+			},
+		},
+	}
+
+	builder := Builder{
+		Images:          images,
+		KubeClient:      kubeclient,
+		EntrypointCache: fakeCache{},
+	}
+	got, err := builder.Build(store.ToContext(t.Context()), tr, ts)
+	if err != nil {
+		t.Fatalf("builder.Build: %v", err)
+	}
+
+	for _, c := range got.Spec.Containers {
+		if !strings.HasPrefix(c.Name, "step-") {
+			continue
+		}
+		hasCredsMount := false
+		for _, vm := range c.VolumeMounts {
+			if vm.Name == artifactCredsVolumeName {
+				hasCredsMount = true
+			}
+		}
+		switch c.Name {
+		case "step-write":
+			if !hasCredsMount {
+				t.Errorf("step %s references output path and should have creds mount", c.Name)
+			}
+		case "step-prepare", "step-cleanup":
+			if hasCredsMount {
+				t.Errorf("step %s does NOT reference output path and should NOT have creds mount", c.Name)
+			}
+		}
+	}
+}
+
 func TestPodBuild_ArtifactCredsSecretAlreadyExists(t *testing.T) {
 	dockerCfg := []byte(`{"auths":{"quay.io":{"auth":"dXNlcjpwYXNz"}}}`)
 	secretName := artifactCredsSecretPrefix + "test-taskrun"
@@ -4336,7 +4547,7 @@ func TestPodBuild_ArtifactCredsSecretAlreadyExists(t *testing.T) {
 		&corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Name: "default", Namespace: "default"}},
 		&corev1.Secret{
 			ObjectMeta: metav1.ObjectMeta{
-				Name:      "oci-creds",
+				Name:      config.ArtifactRegistryCredentialsSecret,
 				Namespace: system.Namespace(),
 			},
 			Type: corev1.SecretTypeDockerConfigJson,
@@ -4369,9 +4580,8 @@ func TestPodBuild_ArtifactCredsSecretAlreadyExists(t *testing.T) {
 	store.OnConfigChanged(&corev1.ConfigMap{
 		ObjectMeta: metav1.ObjectMeta{Name: config.GetArtifactStorageConfigName(), Namespace: system.Namespace()},
 		Data: map[string]string{
-			"enabled":               "true",
-			"oci-repository":        "quay.io/test/artifacts",
-			"oci.credentialsSecret": "oci-creds",
+			"enabled":        "true",
+			"oci-repository": "quay.io/test/artifacts",
 		},
 	})
 

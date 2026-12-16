@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"strconv"
+	"strings"
 
 	"github.com/tektoncd/pipeline/pkg/apis/pipeline"
 	v1 "github.com/tektoncd/pipeline/pkg/apis/pipeline/v1"
@@ -131,6 +132,67 @@ func artifactEntrypointArgs(taskSpec *v1.TaskSpec, backend string, ociRepository
 	}
 
 	return args
+}
+
+// stepHasArtifactOutputs returns true if the step declares any artifact outputs.
+func stepHasArtifactOutputs(step v1.Step) bool {
+	return step.Artifacts != nil && len(step.Artifacts.Outputs) > 0
+}
+
+// stepNeedsArtifactCreds returns true if the step needs artifact registry
+// credentials. A step needs credentials when:
+//  1. It has step-level artifact output declarations, OR
+//  2. Its script/command/args reference a task-level artifact output path
+//     (after variable substitution, e.g. /tekton/artifacts/outputs/<name>), OR
+//  3. The task has outputs but no step can be identified as the producer
+//     (safe fallback — mount on all steps).
+func stepNeedsArtifactCreds(step v1.Step, taskSpec *v1.TaskSpec) bool {
+	if stepHasArtifactOutputs(step) {
+		return true
+	}
+	if taskSpec == nil || taskSpec.Artifacts == nil || len(taskSpec.Artifacts.Outputs) == 0 {
+		return false
+	}
+	if stepReferencesArtifactOutputs(step, taskSpec) {
+		return true
+	}
+	// If any other step can be identified as a producer (via step-level
+	// declarations or output path references), this step doesn't need creds.
+	for _, s := range taskSpec.Steps {
+		if s.Name == step.Name {
+			continue
+		}
+		if stepHasArtifactOutputs(s) || stepReferencesArtifactOutputs(s, taskSpec) {
+			return false
+		}
+	}
+	// No step could be identified as a producer — fall back to mounting on all.
+	return true
+}
+
+// stepReferencesArtifactOutputs checks whether the step's script, command, or
+// args contain any resolved artifact output path from the task-level declarations.
+func stepReferencesArtifactOutputs(step v1.Step, taskSpec *v1.TaskSpec) bool {
+	if taskSpec == nil || taskSpec.Artifacts == nil {
+		return false
+	}
+	for _, out := range taskSpec.Artifacts.Outputs {
+		outputPath := filepath.Join(pipeline.ArtifactsDir, "outputs", out.Name)
+		if strings.Contains(step.Script, outputPath) {
+			return true
+		}
+		for _, arg := range step.Args {
+			if strings.Contains(arg, outputPath) {
+				return true
+			}
+		}
+		for _, cmd := range step.Command {
+			if strings.Contains(cmd, outputPath) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // stripArtifactInputArgs removes -artifact_inputs and its value from args.
