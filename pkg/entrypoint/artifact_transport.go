@@ -24,11 +24,14 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	pipelinev1 "github.com/tektoncd/pipeline/pkg/apis/pipeline/v1/types"
@@ -277,15 +280,15 @@ func (e *DigestMismatchError) Error() string {
 }
 
 // verifyDigest computes the SHA-256 digest of data and compares it against
-// expectedDigest. If expectedDigest is empty or has no "sha256" entry, this
-// is a no-op.
+// expectedDigest. It returns an error if the digest map is empty or missing
+// a sha256 entry, since unverified artifacts must not be accepted.
 func verifyDigest(data []byte, expectedDigest map[string]string) error {
 	if len(expectedDigest) == 0 {
-		return nil
+		return errors.New("artifact has no digest; integrity cannot be verified")
 	}
 	expected, ok := expectedDigest[algorithmSHA256]
 	if !ok {
-		return nil
+		return fmt.Errorf("artifact digest has no %s entry; only found algorithms %v", algorithmSHA256, slices.Collect(maps.Keys(expectedDigest)))
 	}
 	h := sha256.New()
 	h.Write(data)
