@@ -28,7 +28,7 @@ require (
 	github.com/sigstore/sigstore/pkg/signature/kms/gcp v1.11.4
 	github.com/sigstore/sigstore/pkg/signature/kms/hashivault v1.11.4
 	github.com/spiffe/go-spiffe/v2 v2.10.0
-	github.com/spiffe/spire-api-sdk v1.16.0
+	github.com/spiffe/spire-api-sdk v1.16.1
 	github.com/stretchr/testify v1.12.1
 	github.com/tektoncd/plumbing v0.0.0-20220817140952-3da8ce01aeeb
 	go.opentelemetry.io/otel v1.47.0
@@ -39,16 +39,16 @@ require (
 	go.opentelemetry.io/otel/trace v1.47.0
 	go.uber.org/zap v1.28.0
 	go.yaml.in/yaml/v3 v3.0.6
-	golang.org/x/crypto v0.59.0
+	golang.org/x/crypto v0.60.0
 	golang.org/x/sync v0.25.0
 	gomodules.xyz/jsonpatch/v2 v2.5.0
-	google.golang.org/grpc v1.85.0
+	google.golang.org/grpc v1.85.1
 	google.golang.org/protobuf v1.36.12
-	k8s.io/api v0.35.11
-	k8s.io/apiextensions-apiserver v0.35.11
-	k8s.io/apimachinery v0.37.3
-	k8s.io/client-go v0.35.11
-	k8s.io/code-generator v0.35.11
+	k8s.io/api v0.35.12
+	k8s.io/apiextensions-apiserver v0.35.12
+	k8s.io/apimachinery v0.37.4
+	k8s.io/client-go v0.35.12
+	k8s.io/code-generator v0.35.12
 	k8s.io/klog v1.0.0
 	k8s.io/kube-openapi v0.0.0-20260821135717-be32def86098
 	k8s.io/utils v0.0.0-20260626114624-be93311217bd
@@ -205,7 +205,7 @@ require (
 	go.yaml.in/yaml/v2 v2.4.5 // indirect
 	golang.org/x/exp v0.0.0-20250210185358-939b2ce775ac // indirect
 	golang.org/x/mod v0.42.0 // indirect
-	golang.org/x/net v0.62.0 // indirect
+	golang.org/x/net v0.63.0 // indirect
 	golang.org/x/oauth2 v0.38.0 // indirect
 	golang.org/x/sys v0.50.0 // indirect
 	golang.org/x/term v0.48.0 // indirect
@@ -221,7 +221,7 @@ require (
 	gopkg.in/yaml.v2 v2.4.0 // indirect
 	k8s.io/gengo/v2 v2.0.0-20250922181213-ec3ebc5fd46b // indirect
 	k8s.io/klog/v2 v2.140.0 // indirect
-	k8s.io/streaming v0.37.3 // indirect
+	k8s.io/streaming v0.37.4 // indirect
 	knative.dev/hack v0.0.0-20260428014158-b2a37f1b6e7b // indirect
 	sigs.k8s.io/controller-tools v0.20.0 // indirect
 	sigs.k8s.io/json v0.0.0-20250730193827-2d320260d730 // indirect
