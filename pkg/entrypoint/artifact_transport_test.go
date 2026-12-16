@@ -92,10 +92,15 @@ func TestUploadAndDownloadArtifact(t *testing.T) {
 	}
 
 	dstDir := t.TempDir()
+	digest := make(map[string]string, len(av.Digest))
+	for k, v := range av.Digest {
+		digest[string(k)] = v
+	}
 	input := ArtifactInput{
-		Name: "test-results",
-		URI:  av.Uri,
-		Path: dstDir,
+		Name:   "test-results",
+		URI:    av.Uri,
+		Path:   dstDir,
+		Digest: digest,
 	}
 
 	if err := DownloadArtifact(ctx, input, provider); err != nil {
@@ -688,15 +693,15 @@ func TestDownloadArtifact_Inline_DigestVerification(t *testing.T) {
 		}
 	})
 
-	t.Run("no digest skips verification", func(t *testing.T) {
+	t.Run("no digest returns error", func(t *testing.T) {
 		dstDir := t.TempDir()
 		input := ArtifactInput{
 			Name:   "inline-verified",
 			Inline: encoded,
 			Path:   dstDir,
 		}
-		if err := DownloadArtifact(context.Background(), input, nil); err != nil {
-			t.Fatalf("DownloadArtifact() error = %v", err)
+		if err := DownloadArtifact(context.Background(), input, nil); err == nil {
+			t.Fatal("DownloadArtifact() expected error for missing digest, got nil")
 		}
 	})
 }
@@ -873,10 +878,15 @@ func TestUploadAndDownloadArtifact_WithSymlinks(t *testing.T) {
 	}
 
 	dstDir := t.TempDir()
+	digest := make(map[string]string, len(av.Digest))
+	for k, v := range av.Digest {
+		digest[string(k)] = v
+	}
 	input := ArtifactInput{
-		Name: "source-with-symlinks",
-		URI:  av.Uri,
-		Path: dstDir,
+		Name:   "source-with-symlinks",
+		URI:    av.Uri,
+		Path:   dstDir,
+		Digest: digest,
 	}
 
 	if err := DownloadArtifact(ctx, input, provider); err != nil {
@@ -957,15 +967,16 @@ func TestVerifyDigest(t *testing.T) {
 	correctDigest := hex.EncodeToString(h.Sum(nil))
 
 	tests := []struct {
-		name    string
-		digest  map[string]string
-		wantErr bool
+		name         string
+		digest       map[string]string
+		wantErr      bool
+		wantMismatch bool
 	}{
-		{name: "nil digest", digest: nil, wantErr: false},
-		{name: "empty digest", digest: map[string]string{}, wantErr: false},
+		{name: "nil digest", digest: nil, wantErr: true},
+		{name: "empty digest", digest: map[string]string{}, wantErr: true},
 		{name: "correct sha256", digest: map[string]string{"sha256": correctDigest}, wantErr: false},
-		{name: "wrong sha256", digest: map[string]string{"sha256": strings.Repeat("0", 64)}, wantErr: true},
-		{name: "unknown algorithm only", digest: map[string]string{"md5": "abc"}, wantErr: false},
+		{name: "wrong sha256", digest: map[string]string{"sha256": strings.Repeat("0", 64)}, wantErr: true, wantMismatch: true},
+		{name: "unknown algorithm only", digest: map[string]string{"md5": "abc"}, wantErr: true},
 	}
 
 	for _, tc := range tests {
@@ -974,7 +985,7 @@ func TestVerifyDigest(t *testing.T) {
 			if (err != nil) != tc.wantErr {
 				t.Errorf("verifyDigest() error = %v, wantErr %v", err, tc.wantErr)
 			}
-			if tc.wantErr {
+			if tc.wantMismatch {
 				var mismatch *DigestMismatchError
 				if !errors.As(err, &mismatch) {
 					t.Errorf("expected DigestMismatchError, got %T", err)

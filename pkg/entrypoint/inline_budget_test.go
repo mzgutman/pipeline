@@ -212,6 +212,76 @@ func TestInlineBudgetTracker_Refund(t *testing.T) {
 	}
 }
 
+func TestInlineBudgetTracker_MultiUIDSteps(t *testing.T) {
+	f := filepath.Join(t.TempDir(), "budget")
+
+	// --- Step 1 (UID 1000): inlines a 500-byte artifact ---
+	step1 := mustNewTracker(t, f, 2048)
+	mustConsume(t, step1, 500)
+
+	if step1.Consumed() != 500 {
+		t.Fatalf("step1: Consumed() = %d, want 500", step1.Consumed())
+	}
+
+	// Verify the budget file is world-readable/writable (0666) so a
+	// subsequent step running as a different UID can read and update it.
+	info, err := os.Stat(f)
+	if err != nil {
+		t.Fatalf("stat budget file after step 1: %v", err)
+	}
+	perm := info.Mode().Perm()
+	if perm != 0o666 {
+		t.Errorf("budget file permissions = %o, want 0666 (world-readable/writable for multi-UID steps)", perm)
+	}
+
+	// --- Step 2 (UID 2000): reads step 1's budget, inlines another artifact ---
+	// A different UID must be able to: (1) read the file, (2) parse consumed
+	// bytes, and (3) write an updated value back.
+	step2, err := NewInlineBudgetTracker(f, 2048)
+	if err != nil {
+		t.Fatalf("step2: NewInlineBudgetTracker should succeed reading file written by step 1: %v", err)
+	}
+	if step2.Consumed() != 500 {
+		t.Errorf("step2: Consumed() = %d, want 500 (carried over from step 1)", step2.Consumed())
+	}
+	if step2.Remaining() != 1548 {
+		t.Errorf("step2: Remaining() = %d, want 1548", step2.Remaining())
+	}
+
+	mustConsume(t, step2, 1000)
+
+	// Verify file permissions are preserved after step 2 writes.
+	info, err = os.Stat(f)
+	if err != nil {
+		t.Fatalf("stat budget file after step 2: %v", err)
+	}
+	perm = info.Mode().Perm()
+	if perm != 0o666 {
+		t.Errorf("budget file permissions after step 2 = %o, want 0666", perm)
+	}
+
+	// --- Step 3 (UID 3000): reads cumulative budget from both prior steps ---
+	step3, err := NewInlineBudgetTracker(f, 2048)
+	if err != nil {
+		t.Fatalf("step3: NewInlineBudgetTracker should succeed: %v", err)
+	}
+	if step3.Consumed() != 1500 {
+		t.Errorf("step3: Consumed() = %d, want 1500 (500 from step 1 + 1000 from step 2)", step3.Consumed())
+	}
+	if step3.Remaining() != 548 {
+		t.Errorf("step3: Remaining() = %d, want 548", step3.Remaining())
+	}
+
+	// Step 3 trying to exceed the remaining budget should fail gracefully.
+	ok, err := step3.TryConsume(600)
+	if err != nil {
+		t.Fatalf("step3: TryConsume(600) error: %v", err)
+	}
+	if ok {
+		t.Error("step3: TryConsume(600) should fail with only 548 remaining")
+	}
+}
+
 func TestInlineBudgetExceededError_Error(t *testing.T) {
 	err := &InlineBudgetExceededError{
 		ArtifactName: "sbom",

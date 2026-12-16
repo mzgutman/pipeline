@@ -316,7 +316,17 @@ func (e Entrypointer) Go() error {
 			if ao.Type == v1.ArtifactTypeReference {
 				continue
 			}
-			preStepFingerprints[ao.Name] = dirFingerprint(ao.Path)
+			if _, statErr := os.Stat(ao.Path); os.IsNotExist(statErr) {
+				preStepFingerprints[ao.Name] = ""
+				continue
+			}
+			fp, fpErr := dirFingerprint(ao.Path)
+			if fpErr != nil {
+				err = fmt.Errorf("artifact %s: output directory contains unreadable files before step execution: %w", ao.Name, fpErr)
+				slog.Error("Cannot fingerprint artifact output dir before step", slog.String("name", ao.Name), slog.Any("error", fpErr))
+				break
+			}
+			preStepFingerprints[ao.Name] = fp
 		}
 
 		ctx, cancel = context.WithCancel(ctx)
@@ -351,7 +361,7 @@ func (e Entrypointer) Go() error {
 				}
 			}
 			if err == nil {
-				uploadCtx := context.Background()
+				uploadCtx := ctx
 				meta := ArtifactMetadata{
 					TaskRun:     e.ArtifactTaskRun,
 					PipelineRun: e.ArtifactPipelineRun,
@@ -364,15 +374,24 @@ func (e Entrypointer) Go() error {
 							continue
 						}
 					} else {
-						if dirFingerprint(ao.Path) == preStepFingerprints[ao.Name] {
+						afterFP, fpErr := dirFingerprint(ao.Path)
+						if fpErr != nil {
+							err = fmt.Errorf("artifact %s: output directory contains unreadable files: %w", ao.Name, fpErr)
+							slog.Error("Cannot fingerprint artifact output dir after step", slog.String("name", ao.Name), slog.Any("error", fpErr))
+							output = append(output, e.outputRunResult(fpErr.Error()))
+							break
+						}
+						if afterFP == preStepFingerprints[ao.Name] {
 							continue
 						}
 					}
 					av, uploadErr := UploadArtifact(uploadCtx, ao, e.ArtifactProvider, e.ArtifactInlineThreshold, budget, meta)
 					if uploadErr != nil {
-						err = fmt.Errorf("uploading artifact %s: %w", ao.Name, uploadErr)
+						err = mapUploadContextError(ctx, uploadErr, ao.Name)
 						slog.Error("Error uploading artifact", slog.String("name", ao.Name), slog.Any("error", uploadErr))
-						output = append(output, e.outputRunResult(uploadErr.Error()))
+						if !IsContextDeadlineError(err) && !IsContextCanceledError(err) {
+							output = append(output, e.outputRunResult(uploadErr.Error()))
+						}
 						break
 					}
 					avJSON, jsonErr := json.Marshal(av)
@@ -396,9 +415,11 @@ func (e Entrypointer) Go() error {
 							}
 							av, uploadErr = UploadArtifact(uploadCtx, ao, e.ArtifactProvider, 0, nil, meta)
 							if uploadErr != nil {
-								err = fmt.Errorf("uploading artifact %s (backend fallback): %w", ao.Name, uploadErr)
+								err = mapUploadContextError(ctx, uploadErr, ao.Name)
 								slog.Error("Error uploading artifact to backend", slog.String("name", ao.Name), slog.Any("error", uploadErr))
-								output = append(output, e.outputRunResult(uploadErr.Error()))
+								if !IsContextDeadlineError(err) && !IsContextCanceledError(err) {
+									output = append(output, e.outputRunResult(uploadErr.Error()))
+								}
 								break
 							}
 							avJSON, jsonErr = json.Marshal(av)
@@ -1041,15 +1062,36 @@ func writeToTempFile(v string) (*os.File, error) {
 	return tmp, nil
 }
 
+// mapUploadContextError converts a standard context error from an artifact
+// upload into the custom ContextError type so the status handling switch
+// reports the correct termination reason. It only maps when the step context
+// itself is in the matching error state; a provider-internal timeout (e.g.
+// per-request HTTP deadline) produces the same wrapped error but should not
+// be classified as step timeout.
+func mapUploadContextError(ctx context.Context, uploadErr error, artifactName string) error {
+	if errors.Is(uploadErr, context.DeadlineExceeded) && ctx.Err() == context.DeadlineExceeded {
+		return ErrContextDeadlineExceeded
+	}
+	if errors.Is(uploadErr, context.Canceled) && ctx.Err() == context.Canceled {
+		return ErrContextCanceled
+	}
+	return fmt.Errorf("uploading artifact %s: %w", artifactName, uploadErr)
+}
+
 // dirFingerprint returns a hex-encoded hash of a directory's file tree.
 // It hashes each file's relative path and full contents so that any change
 // — including overwrites that preserve size and modification time (e.g.
 // cp -p) — produces a different fingerprint.
-func dirFingerprint(dir string) string {
+// An error is returned if any file or directory entry cannot be read, so the
+// caller can treat the directory as changed rather than silently skipping
+// unreadable artifacts.
+func dirFingerprint(dir string) (string, error) {
 	h := sha256.New()
+	var walkErr error
 	_ = filepath.WalkDir(dir, func(path string, d os.DirEntry, err error) error {
 		if err != nil {
-			return nil //nolint:nilerr // we want to skip unreadable entries and continue walking rather than aborting the whole fingerprint.
+			walkErr = fmt.Errorf("walking %s: %w", path, err)
+			return nil
 		}
 		if d.IsDir() {
 			return nil
@@ -1057,14 +1099,18 @@ func dirFingerprint(dir string) string {
 		rel, _ := filepath.Rel(dir, path)
 		content, readErr := os.ReadFile(path) //nolint:gosec // path is within the artifact output dir owned by this pod
 		if readErr != nil {
-			return nil //nolint:nilerr // skip unreadable files
+			walkErr = fmt.Errorf("reading %s: %w", path, readErr)
+			return nil
 		}
 		fmt.Fprintf(h, "%s\x00", rel)
 		h.Write(content)
 		h.Write([]byte{0})
 		return nil
 	})
-	return hex.EncodeToString(h.Sum(nil))
+	if walkErr != nil {
+		return "", walkErr
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
 // wouldOverflowTerminationMessage checks whether adding newEntry to the

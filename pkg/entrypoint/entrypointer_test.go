@@ -2563,6 +2563,129 @@ func (f *fakeCallbackRunner) Run(ctx context.Context, args ...string) error {
 	return nil
 }
 
+func TestEntrypointer_UnreadableOutputFileFailsStep(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("test requires non-root to enforce permission errors")
+	}
+	tmpDir := t.TempDir()
+	stepDir := filepath.Join(tmpDir, "step-meta")
+	if err := os.MkdirAll(filepath.Join(stepDir, "results"), os.ModePerm); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(stepDir, "artifacts"), os.ModePerm); err != nil {
+		t.Fatal(err)
+	}
+	terminationFile, err := os.CreateTemp(tmpDir, "termination")
+	if err != nil {
+		t.Fatal(err)
+	}
+	terminationPath := terminationFile.Name()
+	terminationFile.Close()
+
+	outputDir := filepath.Join(tmpDir, "artifact-output")
+	if err := os.MkdirAll(outputDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	runner := &fakeCallbackRunner{fn: func() {
+		if err := os.WriteFile(filepath.Join(outputDir, "secret.dat"), []byte("hidden"), 0o000); err != nil {
+			t.Fatal(err)
+		}
+	}}
+
+	postFile := filepath.Join(tmpDir, "post-file")
+	fpw := &fakePostWriter{}
+	timeout := time.Duration(0)
+	err = Entrypointer{
+		Command:         []string{"echo", "done"},
+		Waiter:          &fakeWaiter{},
+		Runner:          runner,
+		PostWriter:      fpw,
+		PostFile:        postFile,
+		TerminationPath: terminationPath,
+		StepMetadataDir: stepDir,
+		Timeout:         &timeout,
+		ArtifactOutputs: []ArtifactOutput{
+			{
+				Name: "data",
+				Type: "content",
+				Path: outputDir,
+			},
+		},
+	}.Go()
+	if err == nil {
+		t.Fatal("expected step to fail when output directory contains unreadable files, but it succeeded")
+	}
+	if !strings.Contains(err.Error(), "unreadable files") {
+		t.Errorf("expected error about unreadable files, got: %v", err)
+	}
+	if fpw.wrote == nil || *fpw.wrote != postFile+".err" {
+		t.Errorf("expected PostFile %s.err to be written on failure, got: %v", postFile, fpw.wrote)
+	}
+}
+
+func TestEntrypointer_UnreadablePreExistingOutputFailsStep(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("test requires non-root to enforce permission errors")
+	}
+	tmpDir := t.TempDir()
+	stepDir := filepath.Join(tmpDir, "step-meta")
+	if err := os.MkdirAll(filepath.Join(stepDir, "results"), os.ModePerm); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(stepDir, "artifacts"), os.ModePerm); err != nil {
+		t.Fatal(err)
+	}
+	terminationFile, err := os.CreateTemp(tmpDir, "termination")
+	if err != nil {
+		t.Fatal(err)
+	}
+	terminationPath := terminationFile.Name()
+	terminationFile.Close()
+
+	outputDir := filepath.Join(tmpDir, "artifact-output")
+	if err := os.MkdirAll(outputDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(outputDir, "leftover.dat"), []byte("stale"), 0o000); err != nil {
+		t.Fatal(err)
+	}
+
+	postFile := filepath.Join(tmpDir, "post-file")
+	fpw := &fakePostWriter{}
+	fr := &fakeRunner{}
+	timeout := time.Duration(0)
+	err = Entrypointer{
+		Command:         []string{"echo", "done"},
+		Waiter:          &fakeWaiter{},
+		Runner:          fr,
+		PostWriter:      fpw,
+		PostFile:        postFile,
+		TerminationPath: terminationPath,
+		StepMetadataDir: stepDir,
+		Timeout:         &timeout,
+		ArtifactOutputs: []ArtifactOutput{
+			{
+				Name: "data",
+				Type: "content",
+				Path: outputDir,
+			},
+		},
+	}.Go()
+	if err == nil {
+		t.Fatal("expected step to fail when output directory already contains unreadable files before step execution")
+	}
+	if !strings.Contains(err.Error(), "unreadable files before step execution") {
+		t.Errorf("expected error about unreadable files before step, got: %v", err)
+	}
+	if fr.args != nil {
+		t.Error("expected the step command to NOT be executed when pre-step fingerprint fails")
+	}
+	if fpw.wrote == nil || *fpw.wrote != postFile+".err" {
+		t.Errorf("expected PostFile %s.err to be written on failure, got: %v", postFile, fpw.wrote)
+	}
+}
+
 func TestWouldOverflowTerminationMessage(t *testing.T) {
 	smallEntry := result.RunResult{
 		Key:        "artifact-small",
@@ -2669,7 +2792,10 @@ func TestEstimatePendingResultsBytes(t *testing.T) {
 func TestDirFingerprint(t *testing.T) {
 	dir := t.TempDir()
 
-	fpEmpty := dirFingerprint(dir)
+	fpEmpty, err := dirFingerprint(dir)
+	if err != nil {
+		t.Fatalf("dirFingerprint(empty dir): %v", err)
+	}
 	if fpEmpty == "" {
 		t.Fatal("dirFingerprint(empty dir) returned empty string")
 	}
@@ -2678,7 +2804,10 @@ func TestDirFingerprint(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "a.txt"), []byte("a"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	fpOneFile := dirFingerprint(dir)
+	fpOneFile, err := dirFingerprint(dir)
+	if err != nil {
+		t.Fatalf("dirFingerprint: %v", err)
+	}
 	if fpOneFile == fpEmpty {
 		t.Error("fingerprint should change after adding a file")
 	}
@@ -2687,7 +2816,10 @@ func TestDirFingerprint(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "a.txt"), []byte("updated-content"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	fpOverwritten := dirFingerprint(dir)
+	fpOverwritten, err := dirFingerprint(dir)
+	if err != nil {
+		t.Fatalf("dirFingerprint: %v", err)
+	}
 	if fpOverwritten == fpOneFile {
 		t.Error("fingerprint should change after overwriting a file")
 	}
@@ -2709,7 +2841,10 @@ func TestDirFingerprint(t *testing.T) {
 	if err := os.Chtimes(filePath, origMtime, origMtime); err != nil {
 		t.Fatal(err)
 	}
-	fpCpP := dirFingerprint(dir)
+	fpCpP, err := dirFingerprint(dir)
+	if err != nil {
+		t.Fatalf("dirFingerprint: %v", err)
+	}
 	if fpCpP == fpOverwritten {
 		t.Error("fingerprint should change after same-size overwrite with preserved mtime (cp -p)")
 	}
@@ -2721,15 +2856,43 @@ func TestDirFingerprint(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "sub", "b.txt"), []byte("b"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	fpNested := dirFingerprint(dir)
+	fpNested, err := dirFingerprint(dir)
+	if err != nil {
+		t.Fatalf("dirFingerprint: %v", err)
+	}
 	if fpNested == fpOverwritten {
 		t.Error("fingerprint should change after adding a nested file")
 	}
 
-	// Missing directory produces a stable fingerprint.
-	fp1 := dirFingerprint(filepath.Join(dir, "does-not-exist"))
-	fp2 := dirFingerprint(filepath.Join(dir, "does-not-exist"))
+	// Missing directory returns an error (the walk callback receives an
+	// os.ErrNotExist for the root) and an empty fingerprint.
+	fp1, err1 := dirFingerprint(filepath.Join(dir, "does-not-exist"))
+	if err1 == nil {
+		t.Error("expected error for missing directory")
+	}
+	fp2, err2 := dirFingerprint(filepath.Join(dir, "does-not-exist"))
+	if err2 == nil {
+		t.Error("expected error for missing directory")
+	}
 	if fp1 != fp2 {
 		t.Errorf("fingerprint of missing dir should be stable, got %s and %s", fp1, fp2)
+	}
+}
+
+func TestDirFingerprint_UnreadableFile(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("test requires non-root to enforce permission errors")
+	}
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "readable.txt"), []byte("ok"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "secret.txt"), []byte("hidden"), 0o000); err != nil {
+		t.Fatal(err)
+	}
+
+	_, err := dirFingerprint(dir)
+	if err == nil {
+		t.Error("dirFingerprint should return an error when a file is unreadable")
 	}
 }

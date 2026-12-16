@@ -87,7 +87,24 @@ func (t *InlineBudgetTracker) Refund(size int) error {
 }
 
 func (t *InlineBudgetTracker) persist() error {
-	return os.WriteFile(t.budgetFile, []byte(strconv.Itoa(t.consumed)), 0o600)
+	content := []byte(strconv.Itoa(t.consumed))
+
+	// If the file already has world-readable/writable permissions, write
+	// directly. This avoids calling Chmod on a file we don't own — a
+	// non-owner can write to a 0666 file but cannot chmod it.
+	if info, err := os.Stat(t.budgetFile); err == nil && info.Mode().Perm() == 0o666 {
+		return os.WriteFile(t.budgetFile, content, 0o666) // #nosec G306 -- must be world-writable for cross-UID steps in a pod
+	}
+
+	// New file (or one with wrong permissions that we own): write first,
+	// then Chmod to ensure 0666 despite the process umask.
+	if err := os.WriteFile(t.budgetFile, content, 0o666); err != nil { // #nosec G306 -- must be world-writable for cross-UID steps in a pod
+		return fmt.Errorf("writing inline budget file %s: %w", t.budgetFile, err)
+	}
+	if err := os.Chmod(t.budgetFile, 0o666); err != nil {
+		return fmt.Errorf("setting permissions on inline budget file %s: %w", t.budgetFile, err)
+	}
+	return nil
 }
 
 // Remaining returns the number of bytes still available for inlining.
