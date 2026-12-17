@@ -2767,7 +2767,10 @@ func TestEstimatePendingResultsBytes(t *testing.T) {
 		StepMetadataDir:  tmpDir,
 	}
 
-	got := e.estimatePendingResultsBytes()
+	got, err := e.estimatePendingResultsBytes()
+	if err != nil {
+		t.Fatal(err)
+	}
 	if got <= 0 {
 		t.Fatalf("estimatePendingResultsBytes() = %d, want > 0", got)
 	}
@@ -2786,6 +2789,75 @@ func TestEstimatePendingResultsBytes(t *testing.T) {
 
 	if got != expected {
 		t.Errorf("estimatePendingResultsBytes() = %d, want %d", got, expected)
+	}
+}
+
+func TestEstimatePendingResultsBytes_Provenance(t *testing.T) {
+	dir := t.TempDir()
+	stepDir := filepath.Join(dir, "step")
+	artifactsDir := filepath.Join(dir, "artifacts")
+	stepPath := filepath.Join(stepDir, "artifacts", "provenance.json")
+	taskPath := filepath.Join(artifactsDir, "provenance.json")
+	entries := []result.RunResult{
+		{Key: stepPath, Value: `{"outputs":[{"name":"step","values":[{"uri":"https://example.com/?a=1&b=2"}]}]}`, ResultType: result.StepArtifactsResultType},
+		{Key: taskPath, Value: "{\n\"outputs\":[]\n}", ResultType: result.TaskRunArtifactsResultType},
+	}
+	expected := 0
+	for _, entry := range entries {
+		if err := os.MkdirAll(filepath.Dir(entry.Key), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(entry.Key, []byte(entry.Value), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		data, err := json.Marshal(entry)
+		if err != nil {
+			t.Fatal(err)
+		}
+		expected += len(data) + 1
+	}
+	e := Entrypointer{
+		StepMetadataDir:        stepDir,
+		ArtifactsDirectory:     artifactsDir,
+		ResultExtractionMethod: ResultExtractionMethodTerminationMessage,
+	}
+	got, err := e.estimatePendingResultsBytes()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != expected {
+		t.Errorf("provenance size = %d, want serialized size %d", got, expected)
+	}
+
+	e.ResultExtractionMethod = "sidecar-logs"
+	got, err = e.estimatePendingResultsBytes()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != 0 {
+		t.Errorf("provenance size with sidecar extraction = %d, want 0", got)
+	}
+
+	e.ResultExtractionMethod = ResultExtractionMethodTerminationMessage
+	for _, entry := range entries {
+		if err := os.Remove(entry.Key); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err = e.estimatePendingResultsBytes()
+	if err != nil || got != 0 {
+		t.Fatalf("missing provenance: size = %d, error = %v; want 0, nil", got, err)
+	}
+	for _, path := range []string{stepPath, taskPath} {
+		if err := os.Mkdir(path, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := e.estimatePendingResultsBytes(); err == nil {
+			t.Errorf("expected read error for provenance directory %s", path)
+		}
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
 
