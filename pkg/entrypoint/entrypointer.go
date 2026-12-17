@@ -176,7 +176,7 @@ type Entrypointer struct {
 	// StepWhenExpressions     a list of when expression to decide if the step should be skipped
 	StepWhenExpressions v1.StepWhenExpressions
 
-	// ArtifactsDirectory is the directory to find artifacts, defaults to pipeline.ArtifactsDir
+	// ArtifactsDirectory holds artifact metadata and the shared inline budget; defaults to pipeline.ArtifactsDir.
 	ArtifactsDirectory string
 	// CompressTerminationMessage enables flate compression of termination messages
 	// to fit more results in the 4KB Kubernetes limit.
@@ -353,11 +353,23 @@ func (e Entrypointer) Go() error {
 			var budget *InlineBudgetTracker
 			if err == nil && e.ArtifactInlineThreshold > 0 {
 				var budgetErr error
-				budget, budgetErr = NewInlineBudgetTracker(pipeline.InlineBudgetFile, pipeline.PodInlineBudget)
+				budgetFile := pipeline.InlineBudgetFile
+				if e.ArtifactsDirectory != "" {
+					budgetFile = filepath.Join(e.ArtifactsDirectory, filepath.Base(pipeline.InlineBudgetFile))
+				}
+				budget, budgetErr = NewInlineBudgetTracker(budgetFile, pipeline.PodInlineBudget)
 				if budgetErr != nil {
 					err = fmt.Errorf("loading inline budget: %w", budgetErr)
 					slog.Error("Failed to load inline budget tracker", slog.Any("error", budgetErr))
 					output = append(output, e.outputRunResult(budgetErr.Error()))
+				}
+			}
+			var pendingResultsSize int
+			if err == nil && len(e.ArtifactOutputs) > 0 {
+				pendingResultsSize, err = e.estimatePendingResultsBytes()
+				if err != nil {
+					slog.Error("Failed to estimate pending termination message size", slog.Any("error", err))
+					output = append(output, e.outputRunResult(err.Error()))
 				}
 			}
 			if err == nil {
@@ -367,7 +379,8 @@ func (e Entrypointer) Go() error {
 					PipelineRun: e.ArtifactPipelineRun,
 					Namespace:   e.ArtifactNamespace,
 				}
-				pendingResultsSize := e.estimatePendingResultsBytes()
+				artifactStart := len(output)
+				var inlineOutputs []inlineArtifactOutput
 				for _, ao := range e.ArtifactOutputs {
 					if ao.Type == v1.ArtifactTypeReference {
 						if _, statErr := os.Stat(ao.Path); os.IsNotExist(statErr) {
@@ -405,32 +418,22 @@ func (e Entrypointer) Go() error {
 						ResultType: result.StepArtifactsResultType,
 					}
 					if av.Inline != "" && e.ArtifactProvider != nil && ao.Repository != "" {
-						if wouldOverflowTerminationMessage(output, newEntry, pendingResultsSize) {
-							slog.Info("Inline artifact would overflow termination message, falling back to backend",
-								slog.String("name", ao.Name))
-							if budget != nil {
-								if refundErr := budget.Refund(len(av.Inline)); refundErr != nil {
-									slog.Warn("Failed to refund inline budget", slog.String("name", ao.Name), slog.Any("error", refundErr))
-								}
-							}
-							av, uploadErr = UploadArtifact(uploadCtx, ao, e.ArtifactProvider, 0, nil, meta)
-							if uploadErr != nil {
-								err = mapUploadContextError(ctx, uploadErr, ao.Name)
-								slog.Error("Error uploading artifact to backend", slog.String("name", ao.Name), slog.Any("error", uploadErr))
-								if !IsContextDeadlineError(err) && !IsContextCanceledError(err) {
-									output = append(output, e.outputRunResult(uploadErr.Error()))
-								}
-								break
-							}
-							avJSON, jsonErr = json.Marshal(av)
-							if jsonErr != nil {
-								err = fmt.Errorf("marshalling artifact value %s: %w", ao.Name, jsonErr)
-								break
-							}
-							newEntry.Value = string(avJSON)
-						}
+						inlineOutputs = append(inlineOutputs, inlineArtifactOutput{
+							output: ao, index: len(output), size: len(av.Inline),
+						})
 					}
 					output = append(output, newEntry)
+				}
+				if err == nil && len(output) > artifactStart {
+					err = e.fitArtifactOutputs(uploadCtx, output, inlineOutputs, pendingResultsSize, budget, meta)
+					if err != nil {
+						slog.Error("Failed to fit artifact outputs in termination message", slog.Any("error", err))
+						// Do not send an oversized partial artifact message on failure.
+						output = output[:artifactStart]
+						if !IsContextDeadlineError(err) && !IsContextCanceledError(err) {
+							output = append(output, e.outputRunResult(err.Error()))
+						}
+					}
 				}
 			}
 		default:
@@ -509,7 +512,11 @@ func (e Entrypointer) Go() error {
 	}
 
 	if e.ResultExtractionMethod == ResultExtractionMethodTerminationMessage {
-		e.appendArtifactOutputs(&output)
+		artifacts, artifactErr := e.readArtifactOutputs()
+		if artifactErr != nil {
+			return artifactErr
+		}
+		output = append(output, artifacts...)
 	}
 
 	return err
@@ -526,14 +533,13 @@ func readArtifacts(fp string, resultType result.ResultType) ([]result.RunResult,
 	return []result.RunResult{{Key: fp, Value: string(file), ResultType: resultType}}, nil
 }
 
-func (e Entrypointer) appendArtifactOutputs(output *[]result.RunResult) {
+func (e Entrypointer) readArtifactOutputs() ([]result.RunResult, error) {
 	// step artifacts
 	fp := filepath.Join(e.StepMetadataDir, "artifacts", "provenance.json")
 	artifacts, err := readArtifacts(fp, result.StepArtifactsResultType)
 	if err != nil {
-		log.Fatalf("Error while handling step artifacts: %s", err)
+		return nil, fmt.Errorf("reading step artifact provenance: %w", err)
 	}
-	*output = append(*output, artifacts...)
 
 	artifactsDir := pipeline.ArtifactsDir
 	// task artifacts
@@ -541,11 +547,11 @@ func (e Entrypointer) appendArtifactOutputs(output *[]result.RunResult) {
 		artifactsDir = e.ArtifactsDirectory
 	}
 	fp = filepath.Join(artifactsDir, "provenance.json")
-	artifacts, err = readArtifacts(fp, result.TaskRunArtifactsResultType)
+	taskArtifacts, err := readArtifacts(fp, result.TaskRunArtifactsResultType)
 	if err != nil {
-		log.Fatalf("Error while handling task artifacts: %s", err)
+		return nil, fmt.Errorf("reading task artifact provenance: %w", err)
 	}
-	*output = append(*output, artifacts...)
+	return append(artifacts, taskArtifacts...), nil
 }
 
 func (e Entrypointer) allowExec() (bool, error) {
@@ -1113,9 +1119,52 @@ func dirFingerprint(dir string) (string, error) {
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
+type inlineArtifactOutput struct {
+	output ArtifactOutput
+	index  int
+	size   int
+}
+
+func (e Entrypointer) fitArtifactOutputs(ctx context.Context, output []result.RunResult, inlineOutputs []inlineArtifactOutput, pendingSize int, budget *InlineBudgetTracker, meta ArtifactMetadata) error {
+	for _, candidate := range inlineOutputs {
+		data, err := json.Marshal(output)
+		if err != nil {
+			return fmt.Errorf("marshalling artifact outputs: %w", err)
+		}
+		if len(data)+pendingSize <= termination.MaxContainerTerminationMessageLength {
+			return nil
+		}
+		slog.Info("Inline artifact would overflow termination message, falling back to backend",
+			slog.String("name", candidate.output.Name))
+		av, err := UploadArtifact(ctx, candidate.output, e.ArtifactProvider, 0, nil, meta)
+		if err != nil {
+			return mapUploadContextError(ctx, err, candidate.output.Name)
+		}
+		value, err := json.Marshal(av)
+		if err != nil {
+			return fmt.Errorf("marshalling artifact value %s: %w", candidate.output.Name, err)
+		}
+		output[candidate.index].Value = string(value)
+		if budget != nil {
+			if err := budget.Refund(candidate.size); err != nil {
+				return fmt.Errorf("refunding inline budget for artifact %s: %w", candidate.output.Name, err)
+			}
+		}
+	}
+	data, err := json.Marshal(output)
+	if err != nil {
+		return fmt.Errorf("marshalling artifact outputs: %w", err)
+	}
+	if !e.CompressTerminationMessage && len(data)+pendingSize > termination.MaxContainerTerminationMessageLength {
+		return fmt.Errorf("artifact outputs and pending results require %d bytes, exceeding the %d-byte termination message limit",
+			len(data)+pendingSize, termination.MaxContainerTerminationMessageLength)
+	}
+	return nil
+}
+
 // wouldOverflowTerminationMessage checks whether adding newEntry to the
 // current output, combined with the estimated size of pending task/step
-// results, would exceed the Kubernetes termination message limit.
+// results and provenance, would exceed the Kubernetes termination message limit.
 func wouldOverflowTerminationMessage(output []result.RunResult, newEntry result.RunResult, pendingResultsSize int) bool {
 	trial := make([]result.RunResult, len(output)+1)
 	copy(trial, output)
@@ -1127,11 +1176,11 @@ func wouldOverflowTerminationMessage(output []result.RunResult, newEntry result.
 	return len(data)+pendingResultsSize > termination.MaxContainerTerminationMessageLength
 }
 
-// estimatePendingResultsBytes pre-reads task and step result files and
+// estimatePendingResultsBytes pre-reads task and step result and provenance files and
 // estimates how many bytes they will contribute to the termination message.
 // This lets the artifact upload loop avoid inlining when the total message
 // would overflow.
-func (e Entrypointer) estimatePendingResultsBytes() int {
+func (e Entrypointer) estimatePendingResultsBytes() (int, error) {
 	total := 0
 	resultPath := pipeline.DefaultResultPath
 	if e.ResultsDirectory != "" {
@@ -1163,7 +1212,20 @@ func (e Entrypointer) estimatePendingResultsBytes() int {
 			}
 		}
 	}
-	return total
+	if e.ResultExtractionMethod == ResultExtractionMethodTerminationMessage {
+		artifacts, err := e.readArtifactOutputs()
+		if err != nil {
+			return 0, err
+		}
+		for _, entry := range artifacts {
+			data, err := json.Marshal(entry)
+			if err != nil {
+				return 0, fmt.Errorf("marshalling artifact provenance: %w", err)
+			}
+			total += len(data) + 1
+		}
+	}
+	return total, nil
 }
 
 func replaceValue(regex *regexp.Regexp, src string, stepDir string, getValue func(string, string) (string, error)) (string, error) {

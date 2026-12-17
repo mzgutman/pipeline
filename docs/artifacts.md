@@ -137,6 +137,15 @@ Only the following annotations are supported at the Pipeline/PipelineRun level. 
 | `tekton.dev/artifact-storage-oci-repository` | string | Base OCI repository URL (must not be empty) |
 | `tekton.dev/artifact-storage-inline-threshold` | integer (0-1024) | Max bytes for inline storage in status |
 
+The inline threshold (up to 1024 bytes) applies to each artifact's base64-encoded
+content. Kubernetes separately limits each container's entire termination message
+to 4096 bytes. That message includes all inline artifacts, Task and Step results,
+Task and Step provenance, and JSON serialization overhead. When a backend is
+configured, an artifact is uploaded there if it exceeds the inline threshold or
+if inlining it would push the combined termination message above 4096 bytes.
+The entrypoint checks all collected outputs together and can move an earlier
+inline artifact to the backend when a later output makes the message too large.
+
 ### Validation
 
 Invalid configurations are rejected at admission time (when you create the resource), not at runtime. For example:

@@ -671,6 +671,24 @@ func TestMakeTaskRunStatus_StepProvenance(t *testing.T) {
 }
 
 func TestMakeTaskRunStatus_StepArtifacts(t *testing.T) {
+	const mixedMessage = `[{"key":"/tekton/run/0/status/artifacts/provenance.json","value":"{\"inputs\":[{\"name\":\"source\",\"values\":[{\"uri\":\"git:source\"}]}],\"outputs\":[{\"name\":\"build-results\",\"values\":[{\"uri\":\"pkg:build\"}]}]}","type":5},{"key":"artifact-sbom","value":"{\"uri\":\"registry.example.com/sbom@sha256:abc\",\"digest\":{\"sha256\":\"abc\"},\"size\":123}","type":5}]`
+	mixedArtifacts := v1.Artifacts{
+		Inputs: []v1.Artifact{{
+			Name:   "source",
+			Values: []v1.ArtifactValue{{Uri: "git:source"}},
+		}},
+		Outputs: []v1.Artifact{{
+			Name:   "build-results",
+			Values: []v1.ArtifactValue{{Uri: "pkg:build"}},
+		}, {
+			Name: "sbom",
+			Values: []v1.ArtifactValue{{
+				Uri:    "registry.example.com/sbom@sha256:abc",
+				Digest: map[v1.Algorithm]string{"sha256": "abc"},
+				Size:   123,
+			}},
+		}},
+	}
 	for _, c := range []struct {
 		desc      string
 		podStatus corev1.PodStatus
@@ -678,6 +696,42 @@ func TestMakeTaskRunStatus_StepArtifacts(t *testing.T) {
 		tr        v1.TaskRun
 		want      v1.TaskRunStatus
 	}{
+		{
+			desc: "provenance and uploaded artifacts",
+			podStatus: corev1.PodStatus{
+				Phase: corev1.PodSucceeded,
+				ContainerStatuses: []corev1.ContainerStatus{{
+					Name: "step-one",
+					State: corev1.ContainerState{
+						Terminated: &corev1.ContainerStateTerminated{Message: mixedMessage},
+					},
+				}},
+			},
+			tr: v1.TaskRun{
+				ObjectMeta: metav1.ObjectMeta{Name: "task-run", Namespace: "foo"},
+				Spec: v1.TaskRunSpec{
+					TaskSpec: &v1.TaskSpec{Steps: []v1.Step{{Name: "one"}}},
+				},
+			},
+			want: v1.TaskRunStatus{
+				Status: statusSuccess(),
+				TaskRunStatusFields: v1.TaskRunStatusFields{
+					Steps: []v1.StepState{{
+						ContainerState: corev1.ContainerState{
+							Terminated: &corev1.ContainerStateTerminated{Message: mixedMessage},
+						},
+						Name:      "one",
+						Container: "step-one",
+						Inputs:    mixedArtifacts.Inputs,
+						Outputs:   mixedArtifacts.Outputs,
+						Results:   []v1.TaskRunResult{},
+					}},
+					Artifacts:      &mixedArtifacts,
+					Sidecars:       []v1.SidecarState{},
+					CompletionTime: &metav1.Time{Time: time.Now()},
+				},
+			},
+		},
 		{
 			desc: "step artifacts result type",
 			podStatus: corev1.PodStatus{
@@ -805,10 +859,23 @@ func TestMakeTaskRunStatus_StepArtifacts(t *testing.T) {
 				}
 				return y != nil
 			})
-			if d := cmp.Diff(c.want, got, ignoreVolatileTime, ensureTimeNotNil); d != "" {
+			if d := cmp.Diff(c.want, got, ignoreVolatileTime, ensureTimeNotNil,
+				cmpopts.SortSlices(func(a, b v1.Artifact) bool { return a.Name < b.Name })); d != "" {
 				t.Errorf("Diff %s", diff.PrintWantGot(d))
 			}
 		})
+	}
+}
+
+func TestSetStepArtifactsValueFromTerminationMessageRunResult_InvalidProvenance(t *testing.T) {
+	var artifacts v1.Artifacts
+	err := setStepArtifactsValueFromTerminationMessageRunResult([]result.RunResult{{
+		Key:        "/tekton/run/0/status/artifacts/provenance.json",
+		Value:      "{",
+		ResultType: result.StepArtifactsResultType,
+	}}, &artifacts)
+	if err == nil {
+		t.Fatal("expected an error for malformed provenance")
 	}
 }
 

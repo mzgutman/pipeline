@@ -402,7 +402,11 @@ func setStepArtifactsValueFromTerminationMessageRunResult(results []result.RunRe
 				continue
 			}
 			// Legacy provenance.json format
-			return json.Unmarshal([]byte(r.Value), artifacts)
+			var provenance v1.Artifacts
+			if err := json.Unmarshal([]byte(r.Value), &provenance); err != nil {
+				return err
+			}
+			artifacts.Merge(&provenance)
 		}
 	}
 	return nil
