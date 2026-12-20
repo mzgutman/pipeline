@@ -303,8 +303,19 @@ func (e Entrypointer) Go() error {
 			if ao.Type == v1.ArtifactTypeReference {
 				dir = filepath.Dir(ao.Path)
 			}
-			if mkErr := os.MkdirAll(dir, 0o755); mkErr != nil {
+			if mkErr := os.MkdirAll(dir, os.ModePerm); mkErr != nil {
 				slog.Error("Error creating artifact output directory", slog.String("name", ao.Name), slog.Any("error", mkErr))
+				continue
+			}
+			// MkdirAll's mode is subject to the process umask (typically
+			// 022), which would silently narrow world-writability — but the
+			// task's steps may run as different UIDs and each step's
+			// entrypoint must be able to write its artifacts into dirs
+			// created by an earlier step's UID. Chmod is not umask-masked;
+			// it fails with EPERM on an earlier step's dir, which that step
+			// already widened — not an error.
+			if chErr := os.Chmod(dir, os.ModePerm); chErr != nil && !os.IsPermission(chErr) {
+				slog.Error("Error widening artifact output directory", slog.String("name", ao.Name), slog.Any("error", chErr))
 			}
 		}
 
