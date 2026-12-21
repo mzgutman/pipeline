@@ -242,7 +242,58 @@ func (s *Step) Validate(ctx context.Context) (errs *apis.FieldError) {
 	// Validate usage of step artifacts output reference
 	// Referencing previous step's results are only allowed in `env`, `command` and `args`, `script`.
 	errs = errs.Also(validateStepArtifactsReference(s))
+
+	// Warn on deprecated pre-typed-API artifact substitutions; they still
+	// work but are scheduled for removal (warning-level diagnostics are
+	// surfaced as admission warnings, not validation failures).
+	errs = errs.Also(warnDeprecatedArtifactSubstitutions(s))
 	return errs
+}
+
+// warnDeprecatedArtifactSubstitutions emits warning-level diagnostics for
+// the deprecated pre-typed-API artifact substitutions:
+//
+//   - $(artifacts.path) and $(step.artifacts.path) — the runtime
+//     provenance.json manifest paths
+//   - $(steps.<step-name>.inputs/outputs.<name>) — provenance-based
+//     step-to-step artifact references
+//
+// The typed artifacts API replaces them ($(inputs.<name>.path),
+// $(outputs.<name>.path), $(steps.<step-name>.artifacts.<name>)).
+func warnDeprecatedArtifactSubstitutions(s *Step) (warns *apis.FieldError) {
+	values := []struct {
+		field string
+		value string
+	}{
+		{"script", s.Script},
+	}
+	for _, c := range s.Command {
+		values = append(values, struct{ field, value string }{"command", c})
+	}
+	for _, a := range s.Args {
+		values = append(values, struct{ field, value string }{"args", a})
+	}
+	for _, e := range s.Env {
+		values = append(values, struct{ field, value string }{"env", e.Value})
+	}
+	for _, v := range values {
+		if stepArtifactDeprecatedUsageExists(v.value) {
+			warns = warns.Also((&apis.FieldError{
+				Message: fmt.Sprintf("%q, %q and $(steps.<step-name>.inputs/outputs.<name>) artifact substitutions are deprecated and will be removed in a future release: use the typed artifacts API ($(inputs.<name>.path), $(outputs.<name>.path)) instead, see docs/artifacts-migration.md",
+					"$("+artifactref.TaskArtifactPathPattern+")", "$("+artifactref.StepArtifactPathPattern+")"),
+				Paths: []string{v.field},
+			}).At(apis.WarningLevel))
+		}
+	}
+	return warns
+}
+
+// stepArtifactDeprecatedUsageExists reports whether src uses one of the
+// deprecated pre-typed-API artifact substitutions (step-scoped forms).
+func stepArtifactDeprecatedUsageExists(src string) bool {
+	return strings.Contains(src, "$("+artifactref.StepArtifactPathPattern+")") ||
+		strings.Contains(src, "$("+artifactref.TaskArtifactPathPattern+")") ||
+		len(artifactref.StepArtifactRegex.FindAllStringSubmatch(src, -1)) > 0
 }
 
 // isParamRefs attempts to check if a specified string looks like it contains any parameter reference

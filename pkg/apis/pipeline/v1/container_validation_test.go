@@ -19,6 +19,7 @@ package v1_test
 import (
 	"context"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -353,9 +354,13 @@ func TestStepValidateError(t *testing.T) {
 }
 
 func TestStepValidateSuccessWithArtifactsRefFlagEnabled(t *testing.T) {
+	// The deprecated pre-typed-API substitutions still validate (they are
+	// surfaced as warning-level diagnostics, i.e. admission warnings) —
+	// these cases double as the canary that the old API keeps working.
 	tests := []struct {
-		name string
-		Step v1.Step
+		name        string
+		Step        v1.Step
+		wantWarning bool
 	}{
 		{
 			name: "reference step artifacts in Env",
@@ -363,6 +368,7 @@ func TestStepValidateSuccessWithArtifactsRefFlagEnabled(t *testing.T) {
 				Image: "busybox",
 				Env:   []corev1.EnvVar{{Name: "AAA", Value: "$(steps.aaa.outputs.image)"}},
 			},
+			wantWarning: true,
 		},
 		{
 			name: "reference step artifacts path in Env",
@@ -370,6 +376,7 @@ func TestStepValidateSuccessWithArtifactsRefFlagEnabled(t *testing.T) {
 				Image: "busybox",
 				Env:   []corev1.EnvVar{{Name: "AAA", Value: "$(step.artifacts.path)"}},
 			},
+			wantWarning: true,
 		},
 		{
 			name: "reference step artifacts in Script",
@@ -377,6 +384,7 @@ func TestStepValidateSuccessWithArtifactsRefFlagEnabled(t *testing.T) {
 				Image:  "busybox",
 				Script: "echo $(steps.aaa.inputs.bbb)",
 			},
+			wantWarning: true,
 		},
 		{
 			name: "reference step artifacts path in Script",
@@ -384,6 +392,7 @@ func TestStepValidateSuccessWithArtifactsRefFlagEnabled(t *testing.T) {
 				Image:  "busybox",
 				Script: "echo 123 >> $(step.artifacts.path)",
 			},
+			wantWarning: true,
 		},
 		{
 			name: "reference step artifacts in Command",
@@ -391,6 +400,7 @@ func TestStepValidateSuccessWithArtifactsRefFlagEnabled(t *testing.T) {
 				Image:   "busybox",
 				Command: []string{"echo", "$(steps.aaa.outputs.bbbb)"},
 			},
+			wantWarning: true,
 		},
 		{
 			name: "reference step artifacts path in Command",
@@ -398,6 +408,7 @@ func TestStepValidateSuccessWithArtifactsRefFlagEnabled(t *testing.T) {
 				Image:   "busybox",
 				Command: []string{"echo", "$(step.artifacts.path)"},
 			},
+			wantWarning: true,
 		},
 		{
 			name: "reference step artifacts in Args",
@@ -405,12 +416,28 @@ func TestStepValidateSuccessWithArtifactsRefFlagEnabled(t *testing.T) {
 				Image: "busybox",
 				Args:  []string{"echo", "$(steps.aaa.outputs.bbbb)"},
 			},
+			wantWarning: true,
 		},
 		{
 			name: "reference step artifacts path in Args",
 			Step: v1.Step{
 				Image: "busybox",
 				Args:  []string{"echo", "$(step.artifacts.path)"},
+			},
+			wantWarning: true,
+		},
+		{
+			name: "typed artifacts API paths do not warn",
+			Step: v1.Step{
+				Image:  "busybox",
+				Script: "cat $(inputs.source.path) && cp foo $(outputs.image.path)",
+			},
+		},
+		{
+			name: "step artifact value form does not warn",
+			Step: v1.Step{
+				Image:  "busybox",
+				Script: "echo $(steps.aaa.artifacts.bbb)",
 			},
 		},
 	}
@@ -424,8 +451,75 @@ func TestStepValidateSuccessWithArtifactsRefFlagEnabled(t *testing.T) {
 			})
 			ctx = apis.WithinCreate(ctx)
 			err := st.Step.Validate(ctx)
-			if err != nil {
-				t.Fatalf("Expected no errors, got err for %v", err)
+			if errd := err.Filter(apis.ErrorLevel); errd != nil {
+				t.Fatalf("Expected no errors, got err for %v", errd)
+			}
+			if w := err.Filter(apis.WarningLevel); (w != nil) != st.wantWarning {
+				t.Fatalf("Expected warning=%t, got %v", st.wantWarning, w)
+			}
+		})
+	}
+}
+
+// TestStepValidateDeprecatedArtifactSubstitutionsWarning pins the exact
+// deprecation diagnostics for each deprecated substitution site.
+func TestStepValidateDeprecatedArtifactSubstitutionsWarning(t *testing.T) {
+	const wantMessage = `"$(artifacts.path)", "$(step.artifacts.path)" and $(steps.<step-name>.inputs/outputs.<name>) artifact substitutions are deprecated and will be removed in a future release: use the typed artifacts API ($(inputs.<name>.path), $(outputs.<name>.path)) instead, see docs/artifacts-migration.md`
+	tests := []struct {
+		name           string
+		Step           v1.Step
+		expectedFields []string
+	}{
+		{
+			name: "$(artifacts.path) in script",
+			Step: v1.Step{
+				Image:  "busybox",
+				Script: "cat > $(artifacts.path)",
+			},
+			expectedFields: []string{"script"},
+		},
+		{
+			name: "$(step.artifacts.path) in script",
+			Step: v1.Step{
+				Image:  "busybox",
+				Script: "cat > $(step.artifacts.path)",
+			},
+			expectedFields: []string{"script"},
+		},
+		{
+			name: "$(steps.<name>.outputs.<name>) in env",
+			Step: v1.Step{
+				Image: "busybox",
+				Env:   []corev1.EnvVar{{Name: "AAA", Value: "$(steps.aaa.outputs.image)"}},
+			},
+			expectedFields: []string{"env"},
+		},
+		{
+			name: "deprecated substitutions in command and args",
+			Step: v1.Step{
+				Image:   "busybox",
+				Command: []string{"echo", "$(step.artifacts.path)"},
+				Args:    []string{"$(steps.aaa.outputs.image)"},
+			},
+			expectedFields: []string{"args", "command"},
+		},
+	}
+	for _, st := range tests {
+		t.Run(st.name, func(t *testing.T) {
+			ctx := config.ToContext(t.Context(), &config.Config{
+				FeatureFlags: &config.FeatureFlags{
+					EnableStepActions: true,
+					EnableArtifacts:   true,
+				},
+			})
+			ctx = apis.WithinCreate(ctx)
+			err := st.Step.Validate(ctx).Filter(apis.WarningLevel)
+			if err == nil {
+				t.Fatalf("Expected deprecation warnings, got nothing for %v", st.Step)
+			}
+			expected := fmt.Sprintf("%s: %s", wantMessage, strings.Join(st.expectedFields, ", "))
+			if d := cmp.Diff(expected, err.Error()); d != "" {
+				t.Errorf("Step.Validate() warning diff %s", diff.PrintWantGot(d))
 			}
 		})
 	}

@@ -333,7 +333,7 @@ func TestPipeline_Validate_Success(t *testing.T) {
 					Name: "consume-artifacts-task",
 					Params: Params{{Name: "aaa", Value: ParamValue{
 						Type:      ParamTypeString,
-						StringVal: "$(tasks.produce-artifacts-task.outputs.image)",
+						StringVal: "$(tasks.produce-artifacts-task.outputs.image.uri)",
 					}}},
 					TaskSpec: &EmbeddedTask{TaskSpec: getTaskSpec()},
 				}},
@@ -389,6 +389,86 @@ func TestPipeline_Validate_Success(t *testing.T) {
 			err := tt.p.Validate(ctx)
 			if err != nil {
 				t.Errorf("Pipeline.Validate() returned error for valid Pipeline: %v", err)
+			}
+		})
+	}
+}
+
+// TestPipeline_Validate_DeprecatedArtifactRefWarning pins the deprecation
+// warning for the plain (suffix-free) task artifact reference while the
+// typed .uri/.digest forms stay warning-free.
+func TestPipeline_Validate_DeprecatedArtifactRefWarning(t *testing.T) {
+	const wantMessage = "$(tasks.<task-name>.inputs/outputs.<name>) without a .uri or .digest suffix is deprecated and will be removed in a future release: use the typed forms $(tasks.<task-name>.outputs.<name>.uri) or $(tasks.<task-name>.outputs.<name>.digest) instead, see docs/artifacts-migration.md"
+	tests := []struct {
+		name     string
+		p        *Pipeline
+		wc       func(context.Context) context.Context
+		want     bool
+		wantPath string
+	}{
+		{
+			name: "plain artifact reference in task params warns",
+			p: &Pipeline{
+				ObjectMeta: metav1.ObjectMeta{Name: "pipeline"},
+				Spec: PipelineSpec{
+					Tasks: []PipelineTask{{
+						Name: "consume-artifacts-task",
+						Params: Params{{Name: "aaa", Value: ParamValue{
+							Type:      ParamTypeString,
+							StringVal: "$(tasks.produce-artifacts-task.outputs.image)",
+						}}},
+						TaskSpec: &EmbeddedTask{TaskSpec: getTaskSpec()},
+					}},
+				},
+			},
+			wc: func(ctx context.Context) context.Context {
+				return cfgtesting.SetFeatureFlags(ctx, t, map[string]string{
+					"enable-artifacts":  "true",
+					"enable-api-fields": "alpha"})
+			},
+			want:     true,
+			wantPath: "spec.tasks[0].params",
+		},
+		{
+			name: "typed .uri reference does not warn",
+			p: &Pipeline{
+				ObjectMeta: metav1.ObjectMeta{Name: "pipeline"},
+				Spec: PipelineSpec{
+					Tasks: []PipelineTask{{
+						Name: "consume-artifacts-task",
+						Params: Params{{Name: "aaa", Value: ParamValue{
+							Type:      ParamTypeString,
+							StringVal: "$(tasks.produce-artifacts-task.outputs.image.uri)",
+						}}},
+						TaskSpec: &EmbeddedTask{TaskSpec: getTaskSpec()},
+					}},
+				},
+			},
+			wc: func(ctx context.Context) context.Context {
+				return cfgtesting.SetFeatureFlags(ctx, t, map[string]string{
+					"enable-artifacts":  "true",
+					"enable-api-fields": "alpha"})
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx := t.Context()
+			if tt.wc != nil {
+				ctx = tt.wc(ctx)
+			}
+			err := tt.p.Validate(ctx)
+			if errd := err.Filter(apis.ErrorLevel); errd != nil {
+				t.Fatalf("Expected no errors, got err for %v", errd)
+			}
+			w := err.Filter(apis.WarningLevel)
+			if (w != nil) != tt.want {
+				t.Fatalf("Expected warning=%t, got %v", tt.want, w)
+			}
+			if tt.want {
+				if expected := wantMessage + ": " + tt.wantPath; w.Error() != expected {
+					t.Errorf("Pipeline.Validate() warning = %q, want %q", w.Error(), expected)
+				}
 			}
 		})
 	}

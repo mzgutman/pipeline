@@ -1053,24 +1053,50 @@ func validateStringResults(results []TaskResult, resultName string) (errs *apis.
 
 // validateArtifactReference ensure that the feature flag enableArtifacts is set to true when using artifacts
 func validateArtifactReference(ctx context.Context, tasks []PipelineTask, finalTasks []PipelineTask) (errs *apis.FieldError) {
-	if config.FromContextOrDefaults(ctx).FeatureFlags.EnableArtifacts {
+	enabled := config.FromContextOrDefaults(ctx).FeatureFlags.EnableArtifacts
+	if !enabled {
+		for i, t := range tasks {
+			for _, v := range t.Params.extractValues() {
+				if len(artifactref.TaskArtifactRegex.FindAllStringSubmatch(v, -1)) > 0 {
+					return errs.Also(apis.ErrGeneric(fmt.Sprintf("feature flag %s should be set to true to use artifacts feature.", config.EnableArtifacts), "").ViaField("params").ViaFieldIndex("tasks", i))
+				}
+			}
+		}
+		for i, t := range finalTasks {
+			for _, v := range t.Params.extractValues() {
+				if len(artifactref.TaskArtifactRegex.FindAllStringSubmatch(v, -1)) > 0 {
+					return errs.Also(apis.ErrGeneric(fmt.Sprintf("feature flag %s should be set to true to use artifacts feature.", config.EnableArtifacts), "").ViaField("params").ViaFieldIndex("finally", i))
+				}
+			}
+		}
 		return errs
 	}
+	// Feature enabled: warn on the deprecated plain reference form
+	// $(tasks.<task-name>.inputs/outputs.<name>) — the .uri/.digest suffixed
+	// forms are part of the typed artifacts API and stay valid.
 	for i, t := range tasks {
 		for _, v := range t.Params.extractValues() {
-			if len(artifactref.TaskArtifactRegex.FindAllStringSubmatch(v, -1)) > 0 {
-				return errs.Also(apis.ErrGeneric(fmt.Sprintf("feature flag %s should be set to true to use artifacts feature.", config.EnableArtifacts), "").ViaField("params").ViaFieldIndex("tasks", i))
+			if len(artifactref.TaskArtifactPlainRegex.FindAllStringSubmatch(v, -1)) > 0 {
+				errs = errs.Also(deprecatedTaskArtifactRefWarning().ViaField("params").ViaFieldIndex("tasks", i))
 			}
 		}
 	}
 	for i, t := range finalTasks {
 		for _, v := range t.Params.extractValues() {
-			if len(artifactref.TaskArtifactRegex.FindAllStringSubmatch(v, -1)) > 0 {
-				return errs.Also(apis.ErrGeneric(fmt.Sprintf("feature flag %s should be set to true to use artifacts feature.", config.EnableArtifacts), "").ViaField("params").ViaFieldIndex("finally", i))
+			if len(artifactref.TaskArtifactPlainRegex.FindAllStringSubmatch(v, -1)) > 0 {
+				errs = errs.Also(deprecatedTaskArtifactRefWarning().ViaField("params").ViaFieldIndex("finally", i))
 			}
 		}
 	}
 	return errs
+}
+
+// deprecatedTaskArtifactRefWarning is the warning-level diagnostic emitted
+// when a pipeline references an artifact via the deprecated plain form
+// $(tasks.<task-name>.inputs/outputs.<name>) instead of the typed
+// .uri/.digest forms.
+func deprecatedTaskArtifactRefWarning() *apis.FieldError {
+	return apis.ErrGeneric("$(tasks.<task-name>.inputs/outputs.<name>) without a .uri or .digest suffix is deprecated and will be removed in a future release: use the typed forms $(tasks.<task-name>.outputs.<name>.uri) or $(tasks.<task-name>.outputs.<name>.digest) instead, see docs/artifacts-migration.md", "").At(apis.WarningLevel)
 }
 
 // GetIndexingReferencesToArrayParams returns all strings referencing indices of PipelineRun array parameters

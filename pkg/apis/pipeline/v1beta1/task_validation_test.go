@@ -2556,6 +2556,8 @@ func TestTaskSpecValidate_StepResults_Error(t *testing.T) {
 }
 
 func TestTaskSpecValidateSuccessWithArtifactsRefFlagEnabled(t *testing.T) {
+	// The deprecated pre-typed-API substitutions still validate (they are
+	// surfaced as warning-level diagnostics, i.e. admission warnings).
 	tests := []struct {
 		name  string
 		Steps []v1beta1.Step
@@ -2616,6 +2618,13 @@ func TestTaskSpecValidateSuccessWithArtifactsRefFlagEnabled(t *testing.T) {
 				Args:  []string{"echo", "$(step.artifacts.path)"},
 			}},
 		},
+		{
+			name: "typed artifacts API paths do not warn",
+			Steps: []v1beta1.Step{{
+				Image:  "busybox",
+				Script: "cat $(inputs.source.path) && cp foo $(outputs.image.path)",
+			}},
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -2630,8 +2639,66 @@ func TestTaskSpecValidateSuccessWithArtifactsRefFlagEnabled(t *testing.T) {
 			ctx = apis.WithinCreate(ctx)
 			ts.SetDefaults(ctx)
 			err := ts.Validate(ctx)
-			if err != nil {
-				t.Fatalf("Expected no errors, got err for %v", err)
+			if errd := err.Filter(apis.ErrorLevel); errd != nil {
+				t.Fatalf("Expected no errors, got err for %v", errd)
+			}
+		})
+	}
+}
+
+// TestTaskSpecValidateDeprecatedArtifactSubstitutionsWarning pins the
+// deprecation warning for the pre-typed-API substitutions; the old syntax
+// still validates (warning-level diagnostics only).
+func TestTaskSpecValidateDeprecatedArtifactSubstitutionsWarning(t *testing.T) {
+	const wantMessage = `"$(artifacts.path)", "$(step.artifacts.path)" and $(steps.<step-name>.inputs/outputs.<name>) artifact substitutions are deprecated and will be removed in a future release: use the typed artifacts API ($(inputs.<name>.path), $(outputs.<name>.path)) instead, see docs/artifacts-migration.md`
+	tests := []struct {
+		name  string
+		Steps []v1beta1.Step
+	}{
+		{
+			name: "$(artifacts.path) in script",
+			Steps: []v1beta1.Step{{
+				Image:  "busybox",
+				Script: "cat > $(artifacts.path)",
+			}},
+		},
+		{
+			name: "$(step.artifacts.path) in script",
+			Steps: []v1beta1.Step{{
+				Image:  "busybox",
+				Script: "cat > $(step.artifacts.path)",
+			}},
+		},
+		{
+			name: "$(steps.<name>.outputs.<name>) in env",
+			Steps: []v1beta1.Step{{
+				Image: "busybox",
+				Env:   []corev1.EnvVar{{Name: "AAA", Value: "$(steps.aaa.outputs.image)"}},
+			}},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ts := v1beta1.TaskSpec{
+				Steps: tt.Steps,
+			}
+			ctx := config.ToContext(t.Context(), &config.Config{
+				FeatureFlags: &config.FeatureFlags{
+					EnableArtifacts: true,
+				},
+			})
+			ctx = apis.WithinCreate(ctx)
+			ts.SetDefaults(ctx)
+			w := ts.Validate(ctx).Filter(apis.WarningLevel)
+			if w == nil {
+				t.Fatalf("Expected deprecation warnings, got nothing for %v", tt.Steps)
+			}
+			expectedPath := "steps[0].script"
+			if len(tt.Steps[0].Env) > 0 {
+				expectedPath = "steps[0].env"
+			}
+			if expected := wantMessage + ": " + expectedPath; w.Error() != expected {
+				t.Errorf("TaskSpec.Validate() warning = %q, want %q", w.Error(), expected)
 			}
 		})
 	}
