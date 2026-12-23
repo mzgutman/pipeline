@@ -100,9 +100,10 @@ const (
 var (
 	defaultActiveDeadlineSeconds = int64(config.DefaultTimeoutMinutes * 60 * 1.5)
 	images                       = pipeline.Images{
-		EntrypointImage: "override-with-entrypoint:latest",
-		NopImage:        "override-with-nop:latest",
-		ShellImage:      "busybox",
+		EntrypointImage:        "override-with-entrypoint:latest",
+		NopImage:               "override-with-nop:latest",
+		ShellImage:             "busybox",
+		ArtifactTransportImage: "override-with-artifact-transport:latest",
 	}
 	now                      = time.Date(2022, time.January, 1, 0, 0, 0, 0, time.UTC)
 	ignoreLastTransitionTime = cmpopts.IgnoreFields(apis.Condition{}, "LastTransitionTime.Inner.Time")

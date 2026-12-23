@@ -40,8 +40,9 @@ import (
 
 const (
 	binVolumeName    = "tekton-internal-bin"
-	binDir           = "/tekton/bin"
-	entrypointBinary = binDir + "/entrypoint"
+	binDir                   = "/tekton/bin"
+	entrypointBinary         = binDir + "/entrypoint"
+	artifactTransportBinary  = binDir + "/artifact-transport"
 
 	runVolumeName = "tekton-internal-run"
 

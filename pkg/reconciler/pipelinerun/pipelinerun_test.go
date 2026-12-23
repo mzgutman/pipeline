@@ -94,9 +94,10 @@ import (
 
 var (
 	images = pipeline.Images{
-		EntrypointImage: "override-with-entrypoint:latest",
-		NopImage:        "override-with-nop:latest",
-		ShellImage:      "busybox",
+		EntrypointImage:        "override-with-entrypoint:latest",
+		NopImage:               "override-with-nop:latest",
+		ShellImage:             "busybox",
+		ArtifactTransportImage: "override-with-artifact-transport:latest",
 	}
 
 	ignoreResourceVersion    = cmpopts.IgnoreFields(metav1.ObjectMeta{}, "ResourceVersion")

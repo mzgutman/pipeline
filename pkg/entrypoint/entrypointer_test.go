@@ -2862,6 +2862,34 @@ func TestEstimatePendingResultsBytes_Provenance(t *testing.T) {
 	}
 }
 
+func TestDirFingerprintUnambiguousFileBoundaries(t *testing.T) {
+	oneFile := t.TempDir()
+	twoFiles := t.TempDir()
+	for _, file := range []struct {
+		dir, name, content string
+	}{
+		{oneFile, "a", "x\x00b\x00y"},
+		{twoFiles, "a", "x"},
+		{twoFiles, "b", "y"},
+	} {
+		if err := os.WriteFile(filepath.Join(file.dir, file.name), []byte(file.content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	first, err := dirFingerprint(oneFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := dirFingerprint(twoFiles)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first == second {
+		t.Fatal("different directory layouts must have different fingerprints")
+	}
+}
+
 func TestDirFingerprint(t *testing.T) {
 	dir := t.TempDir()
 
@@ -3037,6 +3065,23 @@ func TestDirFingerprint_SymlinkExternal(t *testing.T) {
 	_, err := dirFingerprint(dir)
 	if err == nil {
 		t.Fatal("expected error for external symlink in dirFingerprint")
+	}
+}
+
+func TestDirFingerprint_ReturnsFirstWalkError(t *testing.T) {
+	dir := t.TempDir()
+	for _, name := range []string{"a-first", "z-second"} {
+		if err := os.Symlink("missing-target", filepath.Join(dir, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	fingerprint, err := dirFingerprint(dir)
+	if err == nil || !strings.Contains(err.Error(), `symlink "a-first"`) {
+		t.Fatalf("dirFingerprint() error = %v, want first symlink error", err)
+	}
+	if fingerprint != "" {
+		t.Errorf("dirFingerprint() = %q, want empty fingerprint on error", fingerprint)
 	}
 }
 
