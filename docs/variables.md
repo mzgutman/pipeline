@@ -75,7 +75,10 @@ For instructions on using variable substitutions see the relevant section of [th
 | `context.task.retry-count`                         | The current retry number of this `Task`. `$(context.task.retry-count)` is substituted in the `Task`'s execution context, so a referenced `Task` can use it directly inside the `Task` itself. `TaskRun` reconciliation applies task context substitution to the resolved `TaskSpec` for both an inline `taskSpec` and a `taskRef`. See [Using the `retries` and `retry-count` variable substitutions](pipelines.md#using-the-retries-and-retry-count-variable-substitutions). |
 | `steps.step-<stepName>.exitCode.path`              | The path to the file where a Step's exit code is stored.                                                                       |
 | `steps.step-unnamed-<stepIndex>.exitCode.path`     | The path to the file where a Step's exit code is stored for a step without any name.                                           |
-| `artifacts.path`                                   | The path to the file where the `Task` writes its artifacts data.                                                               |
+| `inputs.<artifactName>.path`                       | The path to the directory holding a declared input artifact, downloaded by Tekton before the `Task`'s steps start. Requires the `enable-artifacts` feature flag. |
+| `outputs.<artifactName>.path`                      | The path to the directory where the `Task` writes a declared output artifact's content. Requires the `enable-artifacts` feature flag. |
+| `outputs.<artifactName>.uri`                       | The path to the file where the `Task` writes a declared reference artifact's digest-pinned URI. Requires the `enable-artifacts` feature flag. |
+| `artifacts.path` **(deprecated)**                  | The path to the file where the `Task` writes its artifacts data. Deprecated — see [Migrating from the deprecated artifacts API](artifacts-migration.md). |
 
 ## Fields that accept variable substitutions
 
