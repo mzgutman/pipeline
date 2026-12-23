@@ -303,8 +303,19 @@ func (e Entrypointer) Go() error {
 			if ao.Type == v1.ArtifactTypeReference {
 				dir = filepath.Dir(ao.Path)
 			}
-			if mkErr := os.MkdirAll(dir, 0o755); mkErr != nil {
+			if mkErr := os.MkdirAll(dir, os.ModePerm); mkErr != nil {
 				slog.Error("Error creating artifact output directory", slog.String("name", ao.Name), slog.Any("error", mkErr))
+				continue
+			}
+			// MkdirAll's mode is subject to the process umask (typically
+			// 022), which would silently narrow world-writability — but the
+			// task's steps may run as different UIDs and each step's
+			// entrypoint must be able to write its artifacts into dirs
+			// created by an earlier step's UID. Chmod is not umask-masked;
+			// it fails with EPERM on an earlier step's dir, which that step
+			// already widened — not an error.
+			if chErr := os.Chmod(dir, os.ModePerm); chErr != nil && !os.IsPermission(chErr) {
+				slog.Error("Error widening artifact output directory", slog.String("name", ao.Name), slog.Any("error", chErr))
 			}
 		}
 
@@ -1103,11 +1114,9 @@ func dirFingerprint(dir string) (string, error) {
 	defer root.Close()
 
 	h := sha256.New()
-	var walkErr error
-	_ = filepath.WalkDir(dir, func(path string, d os.DirEntry, err error) error {
+	err = filepath.WalkDir(dir, func(path string, d os.DirEntry, err error) error {
 		if err != nil {
-			walkErr = fmt.Errorf("walking %s: %w", path, err)
-			return nil
+			return fmt.Errorf("walking %s: %w", path, err)
 		}
 		if d.IsDir() {
 			return nil
@@ -1120,8 +1129,7 @@ func dirFingerprint(dir string) (string, error) {
 			// containment: returns an error if the target escapes.
 			targetInfo, statErr := root.Stat(rel)
 			if statErr != nil {
-				walkErr = fmt.Errorf("symlink %q: target is outside artifact directory or cannot be resolved: %w", rel, statErr)
-				return nil
+				return fmt.Errorf("symlink %q: target is outside artifact directory or cannot be resolved: %w", rel, statErr)
 			}
 
 			if targetInfo.IsDir() {
@@ -1142,15 +1150,13 @@ func dirFingerprint(dir string) (string, error) {
 		// if a FIFO was substituted), then fstat to verify regular.
 		f, openErr := root.OpenFile(rel, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 		if openErr != nil {
-			walkErr = fmt.Errorf("opening %s: %w", path, openErr)
-			return nil
+			return fmt.Errorf("opening %s: %w", path, openErr)
 		}
 		defer f.Close()
 
 		fi, fstatErr := f.Stat()
 		if fstatErr != nil {
-			walkErr = fmt.Errorf("stat %s: %w", path, fstatErr)
-			return nil
+			return fmt.Errorf("stat %s: %w", path, fstatErr)
 		}
 		if !fi.Mode().IsRegular() {
 			slog.Warn("Skipping file: not regular after open",
@@ -1158,16 +1164,18 @@ func dirFingerprint(dir string) (string, error) {
 			return nil
 		}
 
-		fmt.Fprintf(h, "%s\x00", rel)
-		if _, copyErr := io.Copy(h, f); copyErr != nil {
-			walkErr = fmt.Errorf("reading %s: %w", path, copyErr)
-			return nil
+		fmt.Fprintf(h, "%d\x00%s\x00%d\x00", len(rel), rel, fi.Size())
+		n, copyErr := io.Copy(h, f)
+		if copyErr != nil {
+			return fmt.Errorf("reading %s: %w", path, copyErr)
 		}
-		h.Write([]byte{0})
+		if n != fi.Size() {
+			return fmt.Errorf("reading %s: file size changed from %d to %d bytes", path, fi.Size(), n)
+		}
 		return nil
 	})
-	if walkErr != nil {
-		return "", walkErr
+	if err != nil {
+		return "", err
 	}
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
