@@ -650,7 +650,10 @@ func (c *Reconciler) reconcile(ctx context.Context, pr *v1.PipelineRun, getPipel
 		return controller.NewPermanentError(err)
 	}
 
-	if err := pipelineSpec.Validate(ctx); err != nil {
+	// Filter to error-level diagnostics: warning-level ones (e.g. the
+	// deprecation warnings for pre-typed-API artifact substitutions) must
+	// not fail the PipelineRun here — they are surfaced at admission time.
+	if err := pipelineSpec.Validate(ctx).Filter(apis.ErrorLevel); err != nil {
 		// This Run has failed, so we need to mark it as failed and stop reconciling it
 		pr.Status.MarkFailed(v1.PipelineRunReasonFailedValidation.String(),
 			"Pipeline %s/%s can't be Run; it has an invalid spec: %s",

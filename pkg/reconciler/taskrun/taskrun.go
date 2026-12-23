@@ -1417,7 +1417,10 @@ func (c *Reconciler) createPod(ctx context.Context, ts *v1.TaskSpec, tr *v1.Task
 		logger.Errorf("Failed to create a pod for taskrun: %s due to task validation error %v", tr.Name, validateErr)
 		return nil, validateErr
 	}
-	if validateErr := ts.Validate(ctx); validateErr != nil {
+	// Filter to error-level diagnostics: warning-level ones (e.g. the
+	// deprecation warnings for pre-typed-API artifact substitutions) must
+	// not block pod creation here — they are surfaced at admission time.
+	if validateErr := ts.Validate(ctx).Filter(apis.ErrorLevel); validateErr != nil {
 		logger.Errorf("Failed to create a pod for taskrun: %s due to task validation error %v", tr.Name, validateErr)
 		return nil, validateErr
 	}
