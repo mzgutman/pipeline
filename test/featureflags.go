@@ -1,3 +1,5 @@
+//go:build conformance || e2e || examples || featureflags
+
 /*
 Copyright 2023 The Tekton Authors
 
@@ -30,6 +32,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"knative.dev/pkg/system"
+	knativetest "knative.dev/pkg/test"
 )
 
 // requireAnyGate returns a setup func that will skip the current
@@ -172,4 +175,47 @@ func getAPIFeatureGate() (string, error) {
 		output = []byte("stable")
 	}
 	return string(output), nil
+}
+
+// withFeatureFlags merges the given keys into the feature-flags ConfigMap for
+// the duration of the test and restores the previous values afterward (keys
+// that were absent before are removed again, since an empty value can fail
+// strconv.ParseBool in the controller). Tests that require a feature gate
+// must set it this way instead of only checking it: within a single test run
+// the ConfigMap is shared mutable state, and an earlier test may have turned
+// a gate off (e.g. TestArtifactReferenceOutput restores enable-artifacts to
+// "false" on cleanup).
+func withFeatureFlags(ctx context.Context, t *testing.T, c *clients, flags map[string]string) func() {
+	t.Helper()
+
+	previous := make(map[string]string, len(flags))
+	if cm, err := c.KubeClient.CoreV1().ConfigMaps(system.Namespace()).Get(ctx, config.GetFeatureFlagsConfigName(), metav1.GetOptions{}); err == nil {
+		for key := range flags {
+			if v, ok := cm.Data[key]; ok {
+				previous[key] = v
+			}
+		}
+	}
+
+	if err := updateConfigMap(ctx, c.KubeClient, system.Namespace(), config.GetFeatureFlagsConfigName(), flags); err != nil {
+		t.Fatalf("Failed to set feature flags %v: %v", flags, err)
+	}
+
+	restore := func() {
+		cm, err := c.KubeClient.CoreV1().ConfigMaps(system.Namespace()).Get(ctx, config.GetFeatureFlagsConfigName(), metav1.GetOptions{})
+		if err != nil {
+			return
+		}
+		for key, value := range previous {
+			cm.Data[key] = value
+		}
+		for key := range flags {
+			if _, ok := previous[key]; !ok {
+				delete(cm.Data, key)
+			}
+		}
+		_, _ = c.KubeClient.CoreV1().ConfigMaps(system.Namespace()).Update(ctx, cm, metav1.UpdateOptions{})
+	}
+	knativetest.CleanupOnInterrupt(restore, t.Logf)
+	return restore
 }

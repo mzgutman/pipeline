@@ -408,12 +408,8 @@ func TestArtifactReferenceOutput(t *testing.T) {
 	knativetest.CleanupOnInterrupt(func() { tearDown(ctx, t, c, namespace) }, t.Logf)
 	defer tearDown(ctx, t, c, namespace)
 
-	if err := updateConfigMap(ctx, c.KubeClient, system.Namespace(), config.GetFeatureFlagsConfigName(), requireEnableArtifactsGate); err != nil {
-		t.Fatalf("Failed to enable enable-artifacts: %v", err)
-	}
-	defer func() {
-		_ = updateConfigMap(ctx, c.KubeClient, system.Namespace(), config.GetFeatureFlagsConfigName(), map[string]string{"enable-artifacts": "false"})
-	}()
+	restoreGate := withFeatureFlags(ctx, t, c, requireEnableArtifactsGate)
+	defer restoreGate()
 
 	const wantURI = "registry.example.com/myapp@sha256:1111111111111111111111111111111111111111111111111111111111111111"
 

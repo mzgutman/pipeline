@@ -29,7 +29,6 @@ import (
 
 	"github.com/google/go-cmp/cmp"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"knative.dev/pkg/system"
 	knativetest "knative.dev/pkg/test"
 	"knative.dev/pkg/test/helpers"
 )
@@ -71,31 +70,21 @@ func TestSurfaceArtifacts(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.desc, func(t *testing.T) {
-			featureFlags := getFeatureFlagsBaseOnAPIFlag(t)
-			checkFlagsEnabled := requireAllGates(requireEnableStepArtifactsGate)
-
 			ctx := t.Context()
 			ctx, cancel := context.WithCancel(ctx)
 			defer cancel()
 			c, namespace := setup(ctx, t)
-			checkFlagsEnabled(ctx, t, c, "")
-			previous := featureFlags.ResultExtractionMethod
-			updateConfigMap(ctx, c.KubeClient, system.Namespace(), config.GetFeatureFlagsConfigName(), map[string]string{
+			restoreGate := withFeatureFlags(ctx, t, c, requireEnableStepArtifactsGate)
+			defer restoreGate()
+			restoreResultsFrom := withFeatureFlags(ctx, t, c, map[string]string{
 				"results-from": tc.resultExtractionMethod,
 			})
+			defer restoreResultsFrom()
 
 			knativetest.CleanupOnInterrupt(func() {
-				updateConfigMap(ctx, c.KubeClient, system.Namespace(), config.GetFeatureFlagsConfigName(), map[string]string{
-					"results-from": previous,
-				})
 				tearDown(ctx, t, c, namespace)
 			}, t.Logf)
-			defer func() {
-				updateConfigMap(ctx, c.KubeClient, system.Namespace(), config.GetFeatureFlagsConfigName(), map[string]string{
-					"results-from": previous,
-				})
-				tearDown(ctx, t, c, namespace)
-			}()
+			defer tearDown(ctx, t, c, namespace)
 
 			taskRunName := helpers.ObjectNameForTest(t)
 
@@ -119,7 +108,7 @@ spec:
 			}
 
 			if err := WaitForTaskRunState(ctx, c, taskRunName, TaskRunSucceed(taskRunName), "TaskRunSucceed", v1Version); err != nil {
-				t.Errorf("Error waiting for TaskRun to finish: %s", err)
+				t.Fatalf("Error waiting for TaskRun to finish: %s", err)
 			}
 
 			taskrun, err := c.V1TaskRunClient.Get(ctx, taskRunName, metav1.GetOptions{})
@@ -167,34 +156,21 @@ func TestConsumeArtifacts(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.desc, func(t *testing.T) {
-			featureFlags := getFeatureFlagsBaseOnAPIFlag(t)
-			checkFlagsEnabled := requireAllGates(map[string]string{
-				"enable-artifacts": "true",
-			})
-
 			ctx := t.Context()
 			ctx, cancel := context.WithCancel(ctx)
 			defer cancel()
 			c, namespace := setup(ctx, t)
-			checkFlagsEnabled(ctx, t, c, "")
-			previous := featureFlags.ResultExtractionMethod
-			updateConfigMap(ctx, c.KubeClient, system.Namespace(), config.GetFeatureFlagsConfigName(), map[string]string{
+			restoreGate := withFeatureFlags(ctx, t, c, requireEnableStepArtifactsGate)
+			defer restoreGate()
+			restoreResultsFrom := withFeatureFlags(ctx, t, c, map[string]string{
 				"results-from": tc.resultExtractionMethod,
 			})
+			defer restoreResultsFrom()
 
 			knativetest.CleanupOnInterrupt(func() {
-				updateConfigMap(ctx, c.KubeClient, system.Namespace(), config.GetFeatureFlagsConfigName(), map[string]string{
-					"results-from": previous,
-				})
 				tearDown(ctx, t, c, namespace)
 			}, t.Logf)
-
-			defer func() {
-				updateConfigMap(ctx, c.KubeClient, system.Namespace(), config.GetFeatureFlagsConfigName(), map[string]string{
-					"results-from": previous,
-				})
-				tearDown(ctx, t, c, namespace)
-			}()
+			defer tearDown(ctx, t, c, namespace)
 			taskRunName := helpers.ObjectNameForTest(t)
 
 			fqImageName := getTestImage(busyboxImage)
@@ -225,7 +201,7 @@ spec:
 			}
 
 			if err := WaitForTaskRunState(ctx, c, taskRunName, TaskRunSucceed(taskRunName), "TaskRunSucceed", v1Version); err != nil {
-				t.Errorf("Error waiting for TaskRun to finish: %s", err)
+				t.Fatalf("Error waiting for TaskRun to finish: %s", err)
 			}
 
 			taskrun, err := c.V1TaskRunClient.Get(ctx, taskRunName, metav1.GetOptions{})
@@ -277,21 +253,10 @@ func TestStepProduceResultsAndArtifacts(t *testing.T) {
 			restore := withArtifactStorage(ctx, t, c, namespace)
 			defer restore()
 
-			featureFlags := getFeatureFlagsBaseOnAPIFlag(t)
-			previous := featureFlags.ResultExtractionMethod
-			updateConfigMap(ctx, c.KubeClient, system.Namespace(), config.GetFeatureFlagsConfigName(), map[string]string{
+			restoreResultsFrom := withFeatureFlags(ctx, t, c, map[string]string{
 				"results-from": tc.resultExtractionMethod,
 			})
-			knativetest.CleanupOnInterrupt(func() {
-				updateConfigMap(ctx, c.KubeClient, system.Namespace(), config.GetFeatureFlagsConfigName(), map[string]string{
-					"results-from": previous,
-				})
-			}, t.Logf)
-			defer func() {
-				updateConfigMap(ctx, c.KubeClient, system.Namespace(), config.GetFeatureFlagsConfigName(), map[string]string{
-					"results-from": previous,
-				})
-			}()
+			defer restoreResultsFrom()
 
 			taskRunName := helpers.ObjectNameForTest(t)
 			fqImageName := getTestImage(busyboxImage)
@@ -314,7 +279,7 @@ spec:
 			}
 
 			if err := WaitForTaskRunState(ctx, c, taskRunName, TaskRunSucceed(taskRunName), "TaskRunSucceed", v1Version); err != nil {
-				t.Errorf("Error waiting for TaskRun to finish: %s", err)
+				t.Fatalf("Error waiting for TaskRun to finish: %s", err)
 			}
 
 			taskrun, err := c.V1TaskRunClient.Get(ctx, taskRunName, metav1.GetOptions{})
