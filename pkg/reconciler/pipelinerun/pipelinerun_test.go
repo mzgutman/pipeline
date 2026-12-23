@@ -243,9 +243,8 @@ func getTaskRuns(ctx context.Context, t *testing.T, clients test.Clients, namesp
 	return outputs
 }
 
-// runTestReconcile runs "Reconcile" on a PipelineRun with one
-// Task that has not been started yet.  It verifies that the TaskRun is created,
-// it checks the resulting API actions, status and events.
+// TestReconcile verifies that a PipelineRun starts its ready Tasks and records
+// the expected TaskRuns, status, and events.
 func TestReconcile(t *testing.T) {
 	namespace := "foo"
 	prName := "test-pipeline-run-success"
@@ -370,7 +369,6 @@ spec:
 		PipelineRuns: prs,
 		Pipelines:    ps,
 		Tasks:        ts,
-		ConfigMaps:   th.NewFeatureFlagsConfigMapInSlice(),
 	}
 	prt := newPipelineRunTest(t, d)
 	defer prt.Cancel()
@@ -2440,10 +2438,47 @@ spec:
 	}
 }
 
-func TestReconcileWithTimeouts_Pipeline(t *testing.T) {
-	// TestReconcileWithTimeouts_Pipeline runs "Reconcile" on a PipelineRun that has timed out.
-	// It verifies that reconcile is successful, no TaskRun is created, the PipelineTask is marked as skipped, and the
-	// pipeline status updated and events generated.
+func TestReconcileWithInvalidPerNamespaceConfig(t *testing.T) {
+	pr := parse.MustParseV1PipelineRun(t, `
+metadata:
+  name: invalid-namespace-config
+  namespace: foo
+spec:
+  pipelineRef:
+    name: test-pipeline
+`)
+	configMaps := th.NewPerNamespaceConfigInSlice("foo", map[string]string{
+		"default-timeout-minutes": "invalid",
+		"default-service-account": "namespace-sa",
+	})
+	configMaps = append(configMaps, th.NewDefaultsConfigMapWithValuesInSlice(map[string]string{
+		"default-service-account": "global-sa",
+	})...)
+	prt := newPipelineRunTest(t, test.Data{
+		PipelineRuns: []*v1.PipelineRun{pr},
+		Pipelines:    []*v1.Pipeline{simpleHelloWorldPipeline},
+		Tasks:        []*v1.Task{simpleHelloWorldTask},
+		ConfigMaps:   configMaps,
+	})
+	defer prt.Cancel()
+
+	reconciledRun, clients := prt.reconcileRun("foo", pr.Name, []string{
+		"Normal Started",
+		"Normal Running Tasks Completed: 0",
+	}, false)
+
+	th.CheckPipelineRunConditionStatusAndReason(t, reconciledRun.Status, corev1.ConditionUnknown, v1.PipelineRunReasonRunning.String())
+	taskRuns := getTaskRunsForPipelineRun(prt.TestAssets.Ctx, t, clients, "foo", pr.Name)
+	validateTaskRunsCount(t, taskRuns, 1)
+	for _, tr := range taskRuns {
+		if tr.Spec.ServiceAccountName != "global-sa" {
+			t.Errorf("service account = %q, want global-sa after invalid namespace config", tr.Spec.ServiceAccountName)
+		}
+	}
+}
+
+func TestReconcileWithPerNamespaceDefaultTimeout(t *testing.T) {
+	// Verify that a namespace default timeout changes PipelineRun reconciliation and cancels an existing TaskRun.
 	ps := []*v1.Pipeline{parse.MustParseV1Pipeline(t, `
 metadata:
   name: test-pipeline
@@ -2466,10 +2501,8 @@ spec:
     name: test-pipeline
   taskRunTemplate:
     serviceAccountName: test-sa
-  timeouts:
-    pipeline: 12h0m0s
 status:
-  startTime: "2021-12-31T11:00:00Z"
+  startTime: "2021-12-31T23:58:30Z"
   childReferences:
   - name: test-pipeline-run-with-timeout-hello-world-1
     pipelineTaskName: hello-world-1
@@ -2486,17 +2519,20 @@ spec:
     kind: Task
 `)}
 
+	configMaps := th.NewPerNamespaceConfigInSlice("foo", map[string]string{"default-timeout-minutes": "1"})
+
 	d := test.Data{
 		PipelineRuns: prs,
 		Pipelines:    ps,
 		Tasks:        ts,
 		TaskRuns:     trs,
+		ConfigMaps:   configMaps,
 	}
 	prt := newPipelineRunTest(t, d)
 	defer prt.Cancel()
 
 	wantEvents := []string{
-		"Warning Failed PipelineRun \"test-pipeline-run-with-timeout\" failed to finish within \"12h0m0s\"",
+		"Warning Failed PipelineRun \"test-pipeline-run-with-timeout\" failed to finish within \"1m0s\"",
 	}
 	reconciledRun, clients := prt.reconcileRun("foo", "test-pipeline-run-with-timeout", wantEvents, false)
 
@@ -10264,11 +10300,11 @@ spec:
 	}
 }
 
-// TestReconcileWithTaskResolver checks that a PipelineRun with a populated Resolver
-// field for a Task creates a ResolutionRequest object for that Resolver's type, and
-// that when the request is successfully resolved the PipelineRun begins running.
-func TestReconcileWithTaskResolver(t *testing.T) {
-	resolverName := "foobar"
+// TestReconcileWithClusterTaskResolver checks that a PipelineRun with a cluster-resolved
+// Task preserves the resolver on its child TaskRun so the TaskRun reconciler can retain
+// the resolved Task namespace for local StepAction lookups.
+func TestReconcileWithClusterTaskResolver(t *testing.T) {
+	resolverName := "cluster"
 	pr := parse.MustParseV1PipelineRun(t, `
 metadata:
   name: pr
@@ -10278,7 +10314,7 @@ spec:
     tasks:
     - name: some-task
       taskRef:
-        resolver: foobar
+        resolver: cluster
         params:
         - name: foo
           value: bar
@@ -10339,12 +10375,12 @@ kind: Task
 apiVersion: tekton.dev/v1
 metadata:
   name: foo
+  namespace: task-ns
 spec:
   steps:
   - name: step1
-    image: ubuntu
-    script: |
-      echo "hello world!"
+    ref:
+      name: local-action
 `)
 
 	resreq.Status.ResolutionRequestStatusFields.Data = base64.StdEncoding.Strict().EncodeToString(taskBytes)
@@ -10357,8 +10393,19 @@ spec:
 	// Check that the resolved pipeline was recognized by the
 	// PipelineRun reconciler and that the PipelineRun has now
 	// started executing.
-	updatedPipelineRun, _ := prt.reconcileRun("default", "pr", nil, false)
+	updatedPipelineRun, clients := prt.reconcileRun("default", "pr", nil, false)
 	th.CheckPipelineRunConditionStatusAndReason(t, updatedPipelineRun.Status, corev1.ConditionUnknown, v1.PipelineRunReasonRunning.String())
+
+	child, err := clients.Pipeline.TektonV1().TaskRuns("default").Get(prt.TestAssets.Ctx, "pr-some-task", metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if child.Spec.TaskRef == nil || string(child.Spec.TaskRef.Resolver) != resolverName {
+		t.Fatalf("child TaskRun TaskRef = %#v, want cluster resolver", child.Spec.TaskRef)
+	}
+	if child.Spec.TaskSpec != nil {
+		t.Fatal("child TaskRun inlined the resolved Task instead of preserving its cluster resolver")
+	}
 }
 
 func getTaskRunWithTaskSpec(tr, pr, p, t string, labels, annotations map[string]string) *v1.TaskRun {

@@ -28,6 +28,7 @@ import (
 	"time"
 
 	"github.com/tektoncd/pipeline/pkg/apis/config"
+	nsconfig "github.com/tektoncd/pipeline/pkg/apis/config/namespace"
 	"github.com/tektoncd/pipeline/pkg/apis/pipeline"
 	pipelineErrors "github.com/tektoncd/pipeline/pkg/apis/pipeline/errors"
 	"github.com/tektoncd/pipeline/pkg/apis/pipeline/pod"
@@ -95,6 +96,7 @@ type Reconciler struct {
 	pvcHandler               volumeclaim.PvcHandler
 	resolutionRequester      resolution.Requester
 	tracerProvider           trace.TracerProvider
+	perNamespaceConfig       *nsconfig.PerNamespaceConfig
 
 	// Native-sidecar detection (ServerVersion + IsNativeSidecarSupport) when EnableKubernetesSidecar
 	// is set is memoized via sync.OnceValues after lazy init guarded by nativeSidecarOnce (#9755).
@@ -319,13 +321,17 @@ var (
 // resource with the current status of the resource.
 func (c *Reconciler) ReconcileKind(ctx context.Context, tr *v1.TaskRun) (reconcileErr pkgreconciler.Event) {
 	logger := logging.FromContext(ctx)
-
 	// initTracing can persist span context into the status, a real write. Hold
 	// the prior value so that write is not lost when the baseline is taken
 	// after. Holding the map rather than copying it is safe because initTracing
 	// assigns a whole new map, and never writes through the one already there.
 	oldSpanContext := tr.Status.SpanContext
 
+	if mergedCtx, err := c.perNamespaceConfig.MergeGlobalConfigWithLocal(ctx, tr.Namespace); err != nil {
+		logger.Warnf("namespace config for %q: %v", tr.Namespace, err)
+	} else {
+		ctx = mergedCtx
+	}
 	ctx, rootSpan := initTracing(ctx, c.tracerProvider, tr)
 	defer rootSpan.End()
 	ctx, span := c.tracerProvider.Tracer(TracerName).Start(ctx, "TaskRun:ReconcileKind")
@@ -786,9 +792,22 @@ func (c *Reconciler) prepare(ctx context.Context, tr *v1.TaskRun) (*v1.TaskSpec,
 		if err := storeTaskSpecAndMergeMeta(ctx, tr, taskSpec, taskMeta); err != nil {
 			logger.Errorf("Failed to store TaskSpec on TaskRun.Status for taskrun %s: %v", tr.Name, err)
 		}
+
+		// Persist the resolved Task's namespace in Status only when it comes from
+		// the in-cluster resolver. Namespaces on Tasks returned by external
+		// resolvers are untrusted metadata and must not authorize cross-namespace
+		// local StepAction reads.
+		tr.Status.ResolvedTaskNamespace = ""
+		if taskNamespace := resources.ResolvedTaskNamespaceForStepActions(tr, taskMeta.Namespace); taskNamespace != tr.Namespace {
+			tr.Status.ResolvedTaskNamespace = taskNamespace
+		}
 	}
 
-	steps, err := resources.GetStepActionsData(ctx, *taskSpec, tr, c.PipelineClientSet, c.KubeClientSet, c.resolutionRequester)
+	// Determine the trusted Task namespace for StepAction resolution. Cached
+	// status is only honored for the in-cluster resolver; all other TaskRefs fall
+	// back to the TaskRun namespace.
+	taskNamespace := resources.ResolvedTaskNamespaceForStepActions(tr, tr.Status.ResolvedTaskNamespace)
+	steps, err := resources.GetStepActionsData(ctx, *taskSpec, tr, c.PipelineClientSet, c.KubeClientSet, c.resolutionRequester, taskNamespace)
 	switch {
 	case errors.Is(err, remote.ErrRequestInProgress):
 		message := fmt.Sprintf("TaskRun %s/%s awaiting remote StepAction", tr.Namespace, tr.Name)
@@ -1327,12 +1346,23 @@ func (c *Reconciler) updateStepStatusesFromPod(ctx context.Context, tr *v1.TaskR
 
 // terminateStepsInPod updates step states for TaskRun on TaskRun object since pod has been deleted for cancel or timeout
 func terminateStepsInPod(tr *v1.TaskRun, taskRunReason v1.TaskRunReason) {
+	// In Tekton's sequential model a Running step was actively executing only
+	// if every earlier step already completed. Later Running containers and
+	// those after a Waiting step are entrypoints polling for a predecessor's
+	// post file; their StartedAt is container-creation time (#8479).
+	activeRunningStepSeen := false
+	allPreviousCompleted := true
 	for i, step := range tr.Status.Steps {
-		// If running, include StartedAt for when step began running
 		if step.Running != nil {
+			startedAt := *tr.Status.CompletionTime
+			if !activeRunningStepSeen && allPreviousCompleted {
+				// First Running step after only completed steps; keep its start time.
+				startedAt = step.Running.StartedAt
+				activeRunningStepSeen = true
+			}
 			step.Terminated = &corev1.ContainerStateTerminated{
 				ExitCode:   1,
-				StartedAt:  step.Running.StartedAt,
+				StartedAt:  startedAt,
 				FinishedAt: *tr.Status.CompletionTime,
 				// TODO(#7385): replace with more pod/container termination reason instead of overloading taskRunReason
 				Reason:  taskRunReason.String(),
@@ -1341,12 +1371,12 @@ func terminateStepsInPod(tr *v1.TaskRun, taskRunReason v1.TaskRunReason) {
 			step.TerminationReason = taskRunReason.String()
 			step.Running = nil
 			tr.Status.Steps[i] = step
-		}
-
-		if step.Waiting != nil {
+			allPreviousCompleted = false
+		} else if step.Waiting != nil {
+			// Waiting steps never started; synthesize StartedAt == FinishedAt == CompletionTime.
 			step.Terminated = &corev1.ContainerStateTerminated{
 				ExitCode:   1,
-				StartedAt:  tr.CreationTimestamp, // startedAt cannot be null due to CRD schema validation
+				StartedAt:  *tr.Status.CompletionTime,
 				FinishedAt: *tr.Status.CompletionTime,
 				// TODO(#7385): replace with more pod/container termination reason instead of overloading taskRunReason
 				Reason:  taskRunReason.String(),
@@ -1355,6 +1385,7 @@ func terminateStepsInPod(tr *v1.TaskRun, taskRunReason v1.TaskRunReason) {
 			step.TerminationReason = taskRunReason.String()
 			step.Waiting = nil
 			tr.Status.Steps[i] = step
+			allPreviousCompleted = false
 		}
 	}
 }

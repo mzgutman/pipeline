@@ -1906,6 +1906,16 @@ spec:
                           type: boolean
                         maxResultSize:
                           type: integer
+                        nonOverridableFields:
+                          description: |-
+                            NonOverridableFields is a comma-separated list of additional fields that operators
+                            can lock from being overridden per namespace.
+                          type: string
+                        perNamespaceConfiguration:
+                          description: |-
+                            PerNamespaceConfiguration controls whether per-namespace ConfigMap overrides
+                            are honored. Default: false.
+                          type: boolean
                         requireGitSSHSecretKnownHosts:
                           type: boolean
                         resultExtractionMethod:
@@ -2183,6 +2193,16 @@ spec:
                                 type: boolean
                               maxResultSize:
                                 type: integer
+                              nonOverridableFields:
+                                description: |-
+                                  NonOverridableFields is a comma-separated list of additional fields that operators
+                                  can lock from being overridden per namespace.
+                                type: string
+                              perNamespaceConfiguration:
+                                description: |-
+                                  PerNamespaceConfiguration controls whether per-namespace ConfigMap overrides
+                                  are honored. Default: false.
+                                type: boolean
                               requireGitSSHSecretKnownHosts:
                                 type: boolean
                               resultExtractionMethod:
@@ -4122,6 +4142,16 @@ spec:
                           type: boolean
                         maxResultSize:
                           type: integer
+                        nonOverridableFields:
+                          description: |-
+                            NonOverridableFields is a comma-separated list of additional fields that operators
+                            can lock from being overridden per namespace.
+                          type: string
+                        perNamespaceConfiguration:
+                          description: |-
+                            PerNamespaceConfiguration controls whether per-namespace ConfigMap overrides
+                            are honored. Default: false.
+                          type: boolean
                         requireGitSSHSecretKnownHosts:
                           type: boolean
                         resultExtractionMethod:
@@ -4164,6 +4194,11 @@ spec:
                             URI indicates the identity of the source of the build definition.
                             Example: "https://github.com/tektoncd/catalog"
                           type: string
+                resolvedTaskNamespace:
+                  description: |-
+                    ResolvedTaskNamespace is the namespace of the resolved Task, used for
+                    cross-namespace StepAction resolution. Set by the controller, not user-modifiable.
+                  type: string
                 results:
                   description: Results are the list of results written out by the task's containers
                   type: array
@@ -4445,6 +4480,16 @@ spec:
                                 type: boolean
                               maxResultSize:
                                 type: integer
+                              nonOverridableFields:
+                                description: |-
+                                  NonOverridableFields is a comma-separated list of additional fields that operators
+                                  can lock from being overridden per namespace.
+                                type: string
+                              perNamespaceConfiguration:
+                                description: |-
+                                  PerNamespaceConfiguration controls whether per-namespace ConfigMap overrides
+                                  are honored. Default: false.
+                                type: boolean
                               requireGitSSHSecretKnownHosts:
                                 type: boolean
                               resultExtractionMethod:
